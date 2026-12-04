@@ -13,6 +13,7 @@ CURSOR_SHA=e190baf618ed95ee217d2fd45589bd309b37672b
 STATE="$HOME/.local/share/bobw"
 HOOK_MARK='# best-of-both-worlds'
 SKIP_SYSTEM=${BOBW_SKIP_SYSTEM:-}      # for testing: no sudo, packages or live changes
+SELF=${BASH_SOURCE[0]:-}               # empty when piped from curl
 
 say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[33m !  %s\033[0m\n' "$*"; }
@@ -36,10 +37,9 @@ check_system() {
 }
 
 fetch_source() {
-  local here
-  here=$(dirname "${BASH_SOURCE[0]:-/nonexistent}")
-  if [ -n "${BASH_SOURCE[0]:-}" ] && [ -d "$here/home" ]; then
-    SRC=$(cd "$here" && pwd)
+  # Use local files only when run from a copy of the repository.
+  if [ -f "$SELF" ] && [ -f "$(dirname "$SELF")/docklike/macos-dock.patch" ]; then
+    SRC=$(cd "$(dirname "$SELF")" && pwd)
   else
     say "Downloading Best of Both Worlds"
     curl -fsSL "https://github.com/$REPO/archive/refs/heads/main.tar.gz" -o "$WORK/repo.tar.gz" ||
