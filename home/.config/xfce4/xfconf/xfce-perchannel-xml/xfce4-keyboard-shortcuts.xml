@@ -48,7 +48,9 @@
       <property name="&lt;Super&gt;h" type="string" value="exo-open --launch FileManager"/>
       <property name="Super_L" type="string" value="xfce4-popup-whiskermenu"/>
       <property name="Print" type="string" value="xfce4-screenshooter"/>
-      <property name="&lt;Primary&gt;&lt;Alt&gt;Delete" type="string" value="xfce4-session-logout"/>
+      <property name="&lt;Primary&gt;&lt;Alt&gt;Delete" type="string" value="@HOME@/.local/bin/mac-power power"/>
+      <property name="&lt;Shift&gt;&lt;Super&gt;q" type="string" value="@HOME@/.local/bin/mac-power logout"/>
+      <property name="&lt;Primary&gt;&lt;Super&gt;q" type="string" value="xflock4"/>
       <property name="&lt;Primary&gt;&lt;Alt&gt;t" type="string" value="x-terminal-emulator -t &quot;Command Line&quot;"/>
       <property name="&lt;Super&gt;l" type="string" value="xflock4"/>
       <property name="&lt;Primary&gt;&lt;Alt&gt;o" type="string" value="onboard"/>

@@ -2,7 +2,8 @@
 
 A macOS look with the good bits of Windows, for Linux Lite 8.2 (Xfce 4.20, X11).
 Top bar with global menu, glassy dock with live previews, Control Center, notification banners,
-touchpad gestures, window snapping, Task View and light/dark mode.
+touchpad gestures, window snapping, Task View, light/dark mode, and a macOS-style login screen,
+lock screen and shut down dialogs.
 
 ## Install (one command)
 
@@ -49,6 +50,10 @@ All scripts are in `home/.local/bin/`.
 | `dock-recents` | Supplies "recent items" for the dock's right-click menu. |
 | `lite-updates`, `lite-update-tray-autohide` | Gives the updates window the right dock icon; shows the update icon only when there are updates. |
 | `blueman-tray-blocker` | Stops a second Bluetooth icon appearing. |
+| `mac-power` | macOS-style "Are you sure you want to shut down / restart / log out?" with a 60 second countdown, and the power-button dialog (Shut Down, Restart, Sleep, Log Out). Used by the menu, Ctrl+Alt+Delete and Shift+Super+Q. |
+| `power-key-watch` | Opens that dialog when the power button is pressed. |
+| `mac-lock` | Locks the screen with the macOS-style lock screen (Super+L, Ctrl+Super+Q, menu). |
+| `wallpaper-settings` | "Wallpaper" in the menu: pick the desktop picture and the lock screen picture separately. |
 | `*-undo` | Each one reverses one feature. |
 
 Other settings:
@@ -60,6 +65,22 @@ Other settings:
 - `.config/pulse/default.pa`: Bluetooth earbuds switch to call mode when an app uses the microphone.
 - `.local/share/applications/`: launcher and icon changes (includes a crash fix for Anytype).
 - `etc/udev/rules.d/71-mac-gestures.rules`: lets gestures read the touchpad.
+
+## Login and lock screen
+
+`greeter/` holds a macOS-style login screen for LightDM: big date and time at the top, your
+picture and a round password field at the bottom, Sleep / Restart / Shut Down buttons, battery and
+Wi-Fi at the top right. A wrong password shakes the field. The same screen is used to lock the
+screen (through `light-locker`), like on a Mac.
+
+- Try it in a window first, nothing changes: `sh greeter/try.sh [wallpaper.jpg]`
+- Install on its own: `sudo sh greeter/setup.sh [wallpaper.jpg]` (the installer does this for you)
+- Change its picture with **Wallpaper** in the menu (no password needed). Your own picture comes from
+  **About Me** in the menu.
+- If the new screen cannot start, the standard Linux Lite login screen appears instead.
+- If logging in ever fails: press Ctrl+Alt+F2, log in with your name and password, then run
+  `sudo touch /etc/lightdm/bobw-greeter.disable && sudo systemctl restart lightdm`.
+- Undo: `sudo sh /usr/share/bobw-greeter/undo.sh`, and `lock-screen-undo` for the shortcuts and lock.
 
 ## Notes
 

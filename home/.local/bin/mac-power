@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+# macOS-style shut down / restart / log out questions.
+#   mac-power shutdown | restart | logout   "Are you sure...?" with a 60 second countdown
+#   mac-power power                         power-key dialog: Shut Down, Restart, Sleep, Log Out, Cancel
+#   mac-power sleep | lock                  no question, like macOS
+# The actions themselves are done by xfce4-session-logout (so apps are closed properly).
+# Follows the light/dark theme. Esc = Cancel, Return = the blue button, Space = focused button.
+# MAC_POWER_DRY_RUN=1 only prints what it would do (for testing).
+import subprocess
+import sys
+
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+APP_ID = 'local.bobw.MacPower'
+SECONDS = 60
+
+ACTIONS = {
+    'shutdown': ['xfce4-session-logout', '--halt'],
+    'restart': ['xfce4-session-logout', '--reboot'],
+    'logout': ['xfce4-session-logout', '--logout'],
+    'sleep': ['xfce4-session-logout', '--suspend'],
+    'lock': ['xflock4'],
+}
+
+QUESTIONS = {
+    'shutdown': ('Are you sure you want to shut down your computer now?',
+                 'If you do nothing, the computer will shut down automatically in {} seconds.',
+                 'Shut Down'),
+    'restart': ('Are you sure you want to restart your computer now?',
+                'If you do nothing, the computer will restart automatically in {} seconds.',
+                'Restart'),
+    'logout': ('Are you sure you want to quit all applications and log out now?',
+               'If you do nothing, you will be logged out automatically in {} seconds.',
+               'Log Out'),
+}
+
+CSS = """
+window.mac-alert { background: transparent; }
+.alert {
+  background-color: @bg; border-radius: 12px; padding: 20px 16px 16px 16px;
+  border: 1px solid @edge; color: @fg;
+  box-shadow: 0 8px 30px rgba(0,0,0,0.35);
+  margin: 24px;
+}
+.alert .title { font-weight: 700; font-size: 13px; color: @fg; }
+.alert .message { font-size: 11px; color: @fg; }
+.alert button {
+  background-image: none; background-color: @btn; color: @fg;
+  border: none; border-radius: 6px; box-shadow: 0 0.5px 1px rgba(0,0,0,0.25);
+  min-height: 26px; padding: 0 8px; font-size: 13px; outline: none;
+  text-shadow: none; -gtk-icon-shadow: none;
+}
+.alert button label { color: @fg; }
+.alert button:hover { background-color: @btnhover; }
+.alert button:active { background-color: @btnactive; }
+.alert button:focus:not(.primary) { box-shadow: 0 0 0 3px rgba(10,122,255,0.45); }
+.alert button.primary { background-color: #0a7aff; }
+.alert button.primary label { color: #ffffff; }
+.alert button.primary:hover { background-color: #2b8bff; }
+.alert button.primary:active { background-color: #0063d1; }
+"""
+
+PALETTE = {
+    True: dict(bg='rgba(44,44,46,0.97)', fg='#ffffff', edge='rgba(255,255,255,0.12)',
+               btn='rgba(255,255,255,0.16)', btnhover='rgba(255,255,255,0.22)',
+               btnactive='rgba(255,255,255,0.28)'),
+    False: dict(bg='rgba(242,242,242,0.98)', fg='#1d1d1f', edge='rgba(0,0,0,0.10)',
+                btn='#ffffff', btnhover='#f6f6f6', btnactive='#e2e2e2'),
+}
+
+
+def is_dark():
+    name = GLib.getenv('GTK_THEME') or Gtk.Settings.get_default().get_property('gtk-theme-name') or ''
+    return 'dark' in name.lower()
+
+
+def run(action):
+    if GLib.getenv('MAC_POWER_DRY_RUN'):   # for testing: say what would happen
+        print('mac-power would run:', ' '.join(ACTIONS[action]), flush=True)
+        return
+    try:
+        subprocess.Popen(ACTIONS[action], start_new_session=True)
+    except OSError as e:
+        print('mac-power:', e, file=sys.stderr)
+
+
+class MacPower(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.win = None
+        self.timer = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        css = CSS
+        for k, v in PALETTE[is_dark()].items():
+            css = f'@define-color {k} {v};\n' + css
+        prov = Gtk.CssProvider()
+        prov.load_from_data(css.encode())
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+
+    def do_command_line(self, cl):
+        args = cl.get_arguments()[1:]
+        kind = args[0] if args else 'power'
+        if kind in ('sleep', 'lock'):
+            run(kind)
+            return 0
+        if kind not in QUESTIONS and kind != 'power':
+            print('usage: mac-power shutdown|restart|logout|power|sleep|lock', file=sys.stderr)
+            return 2
+        self.show(kind)
+        return 0
+
+    # ------------------------------------------------------------ window
+    def show(self, kind):
+        if self.win:
+            self.close()
+        self.kind = kind
+        self.left = SECONDS
+        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL, application=self)
+        win.get_style_context().add_class('mac-alert')
+        win.set_title('Shut Down' if kind == 'power' else QUESTIONS[kind][2])
+        vis = win.get_screen().get_rgba_visual()
+        if vis:
+            win.set_visual(vis)
+        win.set_app_paintable(True)
+        win.set_decorated(False)
+        win.set_resizable(False)
+        win.set_keep_above(True)
+        win.set_skip_taskbar_hint(True)
+        win.set_skip_pager_hint(True)
+        win.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+        win.set_position(Gtk.WindowPosition.CENTER_ALWAYS)
+        win.connect('key-press-event', self.on_key)
+        win.connect('delete-event', lambda *_: self.close() or True)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        box.get_style_context().add_class('alert')
+        box.set_size_request(260, -1)
+
+        icon = Gtk.Image.new_from_icon_name('computer', Gtk.IconSize.DIALOG)
+        icon.set_pixel_size(64)
+        box.pack_start(icon, False, False, 0)
+
+        title = QUESTIONS['shutdown'][0] if kind == 'power' else QUESTIONS[kind][0]
+        t = Gtk.Label(label=title)
+        t.get_style_context().add_class('title')
+        t.set_line_wrap(True)
+        t.set_max_width_chars(30)
+        t.set_justify(Gtk.Justification.CENTER)
+        t.set_margin_top(14)
+        box.pack_start(t, False, False, 0)
+
+        self.msg = None
+        if kind != 'power':
+            self.msg = Gtk.Label()
+            self.msg.get_style_context().add_class('message')
+            self.msg.set_line_wrap(True)
+            self.msg.set_max_width_chars(36)
+            self.msg.set_justify(Gtk.Justification.CENTER)
+            self.msg.set_margin_top(8)
+            box.pack_start(self.msg, False, False, 0)
+            self.update_msg()
+
+        buttons = Gtk.Box(spacing=8, homogeneous=True)
+        buttons.set_margin_top(18)
+        if kind == 'power':
+            buttons = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            buttons.set_margin_top(18)
+            order = [('Shut Down', 'shutdown', True), ('Restart', 'restart', False),
+                     ('Sleep', 'sleep', False), ('Log Out', 'logout', False),
+                     ('Cancel', None, False)]
+        else:
+            order = [('Cancel', None, False), (QUESTIONS[kind][2], kind, True)]
+        self.default_btn = None
+        for label, act, default in order:
+            b = Gtk.Button.new_with_label(label)
+            if default:
+                b.get_style_context().add_class('primary')
+                self.default_btn = b
+            b.connect('clicked', self.on_button, act)
+            buttons.pack_start(b, True, True, 0)
+        box.pack_start(buttons, False, False, 0)
+
+        win.add(box)
+        self.win = win
+        win.show_all()
+        win.present_with_time(Gtk.get_current_event_time() or Gdk.CURRENT_TIME)
+        if self.default_btn:
+            self.default_btn.grab_focus()
+        GLib.timeout_add(150, self.grab_focus_later)
+        if kind != 'power':
+            self.timer = GLib.timeout_add_seconds(1, self.on_tick)
+
+    def grab_focus_later(self):
+        if self.win:
+            gw = self.win.get_window()
+            if gw:
+                gw.focus(Gdk.CURRENT_TIME)
+        return False
+
+    def update_msg(self):
+        self.msg.set_text(QUESTIONS[self.kind][1].format(self.left))
+
+    def on_tick(self):
+        self.left -= 1
+        if self.left <= 0:
+            self.timer = None
+            self.finish(self.kind)
+            return False
+        self.update_msg()
+        return True
+
+    def on_key(self, _w, ev):
+        if ev.keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and self.default_btn:
+            self.default_btn.clicked()   # like macOS: Return = blue button, Space = focused one
+            return True
+        return False
+
+    def on_button(self, _b, act):
+        if act is None:
+            self.close()
+        else:   # from the power-key dialog macOS acts at once, too
+            self.finish(act)
+
+    def finish(self, act):
+        self.close()
+        run(act)
+
+    def close(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        if self.win:
+            self.win.destroy()
+            self.win = None
+
+
+if __name__ == '__main__':
+    sys.exit(MacPower().run(sys.argv))

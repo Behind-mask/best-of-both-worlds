@@ -55,7 +55,7 @@ install_packages() {
     xfce4-windowck-plugin xfce4-clipman xfce4-datetime-plugin xfce4-power-manager-plugins
     xfce4-screenshooter blueman network-manager-gnome python3-gi python3-gi-cairo python3-cairo
     python3-pil gir1.2-gtk-3.0 gir1.2-wnck-3.0 gir1.2-nm-1.0 libinput10 acl x11-utils
-    pulseaudio-utils sound-theme-freedesktop curl)
+    pulseaudio-utils sound-theme-freedesktop curl light-locker gir1.2-lightdm-1)
   [ -n "$(find /usr/lib -name libwhiskermenu.so -print -quit 2>/dev/null)" ] ||
     pkgs+=(xfce4-whiskermenu-plugin)
   sudo apt-get update || warn "could not refresh the package list"
@@ -199,6 +199,10 @@ gsettings set $i color-scheme prefer-dark
 gsettings set $i gtk-theme WhiteSur-Dark
 gsettings set $i icon-theme WhiteSur-dark
 gsettings set org.blueman.general plugin-list "['!StatusNotifierItem', '!StatusIcon', '!ConnectionNotifier']"
+# Lock with the macOS-style login screen (light-locker); only it locks on sleep.
+xfconf-query -c xfce4-session -p /general/LockCommand -n -t string -s "$HOME/.local/bin/mac-lock"
+xfconf-query -c xfce4-screensaver -p /lock/sleep-activation -n -t bool -s false
+gsettings set apps.light-locker lock-on-suspend true 2>/dev/null
 for p in $(xfconf-query -c xfce4-desktop -l | grep '/last-image$'); do
   xfconf-query -c xfce4-desktop -p "$p" -s "$HOME/.local/share/backgrounds/best-of-both-worlds.jpg"
 done
@@ -227,7 +231,8 @@ main() {
   done
   check_system
   echo "Best of Both Worlds will change your top bar, dock, theme, shortcuts, wallpaper,"
-  echo "notifications and some power and touchpad settings. Your current files are backed up."
+  echo "notifications, login and lock screen, and some power and touchpad settings."
+  echo "Your current files are backed up."
   ask "Continue?" || die "cancelled"
 
   WORK=$(mktemp -d) && trap 'rm -rf "$WORK"' EXIT
@@ -249,6 +254,9 @@ main() {
   if [ -z "$SKIP_SYSTEM" ]; then
     say "Allowing gestures to read the touchpad"
     sudo sh "$HOME/.local/share/mac-gestures/setup.sh" || warn "gesture setup failed"
+    say "Installing the macOS-style login and lock screen"
+    sudo sh "$SRC/greeter/setup.sh" "$HOME/.local/share/backgrounds/best-of-both-worlds.jpg" ||
+      warn "login screen setup failed; the standard one stays"
   fi
   say "Done. Save your work, then log out and log back in."
   echo "To undo everything later:  bash ~/.local/share/bobw/uninstall.sh"

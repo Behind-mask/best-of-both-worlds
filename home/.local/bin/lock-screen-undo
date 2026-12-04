@@ -1,0 +1,19 @@
+#!/bin/sh
+# Undoes the macOS-style lock screen, shut down dialogs and power-key dialog (your settings part).
+# The login screen itself is a system change; undo it with:
+#   sudo sh /usr/share/bobw-greeter/undo.sh
+K=xfce4-keyboard-shortcuts
+xfconf-query -c $K -p '/commands/custom/<Primary><Alt>Delete' -s xfce4-session-logout
+xfconf-query -c $K -p '/commands/custom/<Shift><Super>q' -r 2>/dev/null
+xfconf-query -c $K -p '/commands/custom/<Primary><Super>q' -r 2>/dev/null
+for c in logout logoutuser restart shutdown suspend; do
+  xfconf-query -c xfce4-panel -p /plugins/plugin-10/command-$c -r 2>/dev/null
+done
+xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/power-button-action -s 4
+xfconf-query -c xfce4-session -p /general/LockCommand -s ''
+xfconf-query -c xfce4-screensaver -p /lock/sleep-activation -r 2>/dev/null
+rm -f "$HOME/.config/autostart/power-key-watch.desktop"
+pid=$(ps -eo pid,args | awk '$2 ~ /python3$/ && $3 ~ /power-key-watch$/ {print $1}')
+[ -n "$pid" ] && kill $pid
+light-locker-command -q 2>/dev/null
+echo "Done. Shortcuts, menu buttons, power button and screen lock are back to the Xfce ones."

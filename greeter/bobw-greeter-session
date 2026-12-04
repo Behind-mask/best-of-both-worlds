@@ -1,0 +1,14 @@
+#!/bin/sh
+# LightDM starts this as the login screen. If the macOS-style screen cannot
+# start, the standard Linux Lite login screen (lightdm-gtk-greeter) is used.
+# Turn it off without uninstalling:  sudo touch /etc/lightdm/bobw-greeter.disable
+DIR=$(dirname "$(readlink -f "$0")")
+if [ -d /usr/share/icons/WhiteSur-cursors ]; then
+  export XCURSOR_THEME=WhiteSur-cursors XCURSOR_SIZE=24
+fi
+if [ ! -e /etc/lightdm/bobw-greeter.disable ] &&
+   timeout 20 python3 -I "$DIR/greeter.py" --check >/dev/null; then
+  exec python3 -I "$DIR/greeter.py"
+fi
+echo "bobw-greeter: using lightdm-gtk-greeter instead" >&2
+exec /usr/sbin/lightdm-gtk-greeter

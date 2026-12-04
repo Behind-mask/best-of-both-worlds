@@ -1,0 +1,12 @@
+#!/bin/sh
+# Locks the screen with the macOS-style lock screen (the login screen, via light-locker).
+# xfce4-session's LockCommand points here, so Super+L, Ctrl+Super+Q and the menu's
+# Lock button all use it. Falls back to the Xfce screensaver lock if light-locker is missing.
+if command -v light-locker-command >/dev/null 2>&1; then
+  if ! pgrep -u "$(id -u)" -x light-locker >/dev/null; then
+    setsid light-locker >/dev/null 2>&1 &
+    sleep 1.5
+  fi
+  light-locker-command -l && exit 0
+fi
+exec xfce4-screensaver-command --lock

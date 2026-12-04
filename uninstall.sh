@@ -26,6 +26,9 @@ if [ -z "${BOBW_SKIP_SYSTEM:-}" ]; then
   while read -r schema key value; do gsettings set "$schema" "$key" "$value"; done <"$STATE/gsettings.old"
   systemctl --user daemon-reload
   sudo sh -c 'rm -f /etc/udev/rules.d/71-mac-gestures.rules; udevadm control --reload'
+  xfconf-query -c xfce4-session -p /general/LockCommand -s ''
+  xfconf-query -c xfce4-screensaver -p /lock/sleep-activation -r 2>/dev/null
+  [ -f /usr/share/bobw-greeter/undo.sh ] && sudo sh /usr/share/bobw-greeter/undo.sh
   if [ -f "$STATE/dock-previous-version" ]; then
     sudo apt-get install -y --allow-downgrades "xfce4-docklike-plugin=$(cat "$STATE/dock-previous-version")" ||
       echo "Could not restore the old dock plugin; reinstall xfce4-docklike-plugin by hand."

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper
+GenericName=Desktop and Lock Screen Pictures
+Comment=Choose the desktop picture and the lock screen picture
+Exec=@HOME@/.local/bin/wallpaper-settings
+Icon=preferences-desktop-wallpaper
+Categories=Settings;DesktopSettings;XFCE;
+Keywords=background;wallpaper;lock;login;picture;
+StartupNotify=true

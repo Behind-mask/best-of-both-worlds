@@ -193,6 +193,11 @@
       <property name="show-command-settings" type="bool" value="true"/>
       <property name="show-command-lockscreen" type="bool" value="true"/>
       <property name="show-command-logout" type="bool" value="true"/>
+      <property name="command-logout" type="string" value="@HOME@/.local/bin/mac-power power"/>
+      <property name="command-logoutuser" type="string" value="@HOME@/.local/bin/mac-power logout"/>
+      <property name="command-restart" type="string" value="@HOME@/.local/bin/mac-power restart"/>
+      <property name="command-shutdown" type="string" value="@HOME@/.local/bin/mac-power shutdown"/>
+      <property name="command-suspend" type="string" value="@HOME@/.local/bin/mac-power sleep"/>
     </property>
     <property name="plugin-1" type="string" value="launcher">
       <property name="items" type="array">

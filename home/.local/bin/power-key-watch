@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# Shows the macOS-style shut down dialog (mac-power power) when the power button is pressed.
+# xfce4-power-manager keeps the power key to itself (its action is set to "do nothing"),
+# so this only listens to the key's raw event, which X sends to everyone. Tiny, 0% CPU idle.
+# Autostart: ~/.config/autostart/power-key-watch.desktop
+import ctypes
+import ctypes.util
+import os
+import subprocess
+import time
+
+XI_RawKeyPress = 13
+GenericEvent = 35
+POWER_KEYSYM = 0x1008FF2A   # XF86PowerOff
+
+
+class XIEventMask(ctypes.Structure):
+    _fields_ = [('deviceid', ctypes.c_int), ('mask_len', ctypes.c_int),
+                ('mask', ctypes.POINTER(ctypes.c_ubyte))]
+
+
+class Cookie(ctypes.Structure):
+    _fields_ = [('type', ctypes.c_int), ('serial', ctypes.c_ulong), ('send_event', ctypes.c_int),
+                ('display', ctypes.c_void_p), ('extension', ctypes.c_int), ('evtype', ctypes.c_int),
+                ('cookie', ctypes.c_uint), ('data', ctypes.c_void_p)]
+
+
+class RawEvent(ctypes.Structure):
+    _fields_ = [('type', ctypes.c_int), ('serial', ctypes.c_ulong), ('send_event', ctypes.c_int),
+                ('display', ctypes.c_void_p), ('extension', ctypes.c_int), ('evtype', ctypes.c_int),
+                ('time', ctypes.c_ulong), ('deviceid', ctypes.c_int), ('sourceid', ctypes.c_int),
+                ('detail', ctypes.c_int), ('flags', ctypes.c_int)]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [('type', ctypes.c_int), ('cookie', Cookie), ('pad', ctypes.c_long * 24)]
+
+
+def main():
+    x11 = ctypes.cdll.LoadLibrary(ctypes.util.find_library('X11') or 'libX11.so.6')
+    xi = ctypes.cdll.LoadLibrary(ctypes.util.find_library('Xi') or 'libXi.so.6')
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XDefaultRootWindow.restype = ctypes.c_ulong
+    x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+    x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    x11.XQueryExtension.argtypes = [ctypes.c_void_p, ctypes.c_char_p] + [ctypes.POINTER(ctypes.c_int)] * 3
+    x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.POINTER(XEvent)]
+    x11.XGetEventData.argtypes = [ctypes.c_void_p, ctypes.POINTER(Cookie)]
+    x11.XFreeEventData.argtypes = [ctypes.c_void_p, ctypes.POINTER(Cookie)]
+    xi.XISelectEvents.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(XIEventMask), ctypes.c_int]
+
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        raise SystemExit('power-key-watch: no display')
+    opcode, ev, err = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+    if not x11.XQueryExtension(dpy, b'XInputExtension', ctypes.byref(opcode), ctypes.byref(ev), ctypes.byref(err)):
+        raise SystemExit('power-key-watch: no XInput')
+    keycode = x11.XKeysymToKeycode(dpy, POWER_KEYSYM) or 124
+
+    bits = (ctypes.c_ubyte * 4)()
+    bits[XI_RawKeyPress >> 3] |= 1 << (XI_RawKeyPress & 7)
+    mask = XIEventMask(1, 4, bits)          # 1 = all master devices
+    xi.XISelectEvents(dpy, x11.XDefaultRootWindow(dpy), ctypes.byref(mask), 1)
+    x11.XFlush(dpy)
+
+    last = 0.0
+    event = XEvent()
+    while True:
+        x11.XNextEvent(dpy, ctypes.byref(event))
+        if event.type != GenericEvent or event.cookie.extension != opcode.value:
+            continue
+        if not x11.XGetEventData(dpy, ctypes.byref(event.cookie)):
+            continue
+        try:
+            if event.cookie.evtype == XI_RawKeyPress:
+                raw = ctypes.cast(event.cookie.data, ctypes.POINTER(RawEvent)).contents
+                now = time.monotonic()
+                if raw.detail == keycode and now - last > 1.0:
+                    last = now
+                    subprocess.Popen([os.path.expanduser('~/.local/bin/mac-power'), 'power'],
+                                     start_new_session=True)
+        finally:
+            x11.XFreeEventData(dpy, ctypes.byref(event.cookie))
+
+
+if __name__ == '__main__':
+    import signal
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # no zombies from the dialogs
+    main()

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Power key dialog
+Comment=Shows the macOS-style shut down dialog when the power button is pressed
+Exec=@HOME@/.local/bin/power-key-watch
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
