@@ -1,7 +1,12 @@
-diff -ruN -x '*.bak*' -x '*.orig' a/debian/changelog b/debian/changelog
---- a/debian/changelog	2026-12-04 22:43:30.280423639 +0530
-+++ b/debian/changelog	2026-12-04 22:43:30.283536331 +0530
-@@ -1,3 +1,21 @@
+--- a/debian/changelog	2026-03-27 05:45:36.000000000 +0530
++++ b/debian/changelog	2026-12-04 23:03:58.100168289 +0530
+@@ -1,3 +1,27 @@
++xfce4-docklike-plugin (0.5.1-2+media2) resolute; urgency=medium
++
++  * Hide the media buttons when the player holds no media (stopped/empty).
++
++ -- local build <local@localhost>  Fri, 04 Dec 2026 23:02:48 +0530
++
 +xfce4-docklike-plugin (0.5.1-2+media1) resolute; urgency=medium
 +
 +  * Previous / play-pause / next buttons on previews of windows playing media.
@@ -24,8 +29,8 @@ diff -ruN -x '*.bak*' -x '*.orig' a/debian/changelog b/debian/changelog
  
    * Add d/docs file
 diff -ruN -x '*.bak*' -x '*.orig' a/src/Group.cpp b/src/Group.cpp
---- a/src/Group.cpp	2026-12-04 22:43:30.264734593 +0530
-+++ b/src/Group.cpp	2026-12-04 22:43:30.269681765 +0530
+--- a/src/Group.cpp	2026-03-02 17:41:41.000000000 +0530
++++ b/src/Group.cpp	2026-12-04 18:37:26.293233739 +0530
 @@ -851,11 +851,108 @@
  	mTopWindowIndex = mWindows.getIndex(groupWindow);
  }
@@ -136,8 +141,8 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/Group.cpp b/src/Group.cpp
  		GtkWidget* item = gtk_check_menu_item_new_with_label(mPinned ? _("Pinned to Dock") : _("Pin to Dock"));
  		gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), mPinned);
 diff -ruN -x '*.bak*' -x '*.orig' a/src/Group.hpp b/src/Group.hpp
---- a/src/Group.hpp	2026-12-04 22:43:30.264786268 +0530
-+++ b/src/Group.hpp	2026-12-04 22:43:30.269843182 +0530
+--- a/src/Group.hpp	2026-03-02 17:41:41.000000000 +0530
++++ b/src/Group.hpp	2026-12-04 18:37:26.293592705 +0530
 @@ -81,6 +81,7 @@
  	void onWindowActivate(GroupWindow* groupWindow);
  	void onWindowUnactivate();
@@ -147,8 +152,8 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/Group.hpp b/src/Group.hpp
  	void onButtonRelease(GdkEventButton* event);
  	void onMouseEnter();
 diff -ruN -x '*.bak*' -x '*.orig' a/src/GroupMenuItem.cpp b/src/GroupMenuItem.cpp
---- a/src/GroupMenuItem.cpp	2026-12-04 22:43:30.264932759 +0530
-+++ b/src/GroupMenuItem.cpp	2026-12-04 22:43:30.273194851 +0530
+--- a/src/GroupMenuItem.cpp	2026-03-02 17:41:41.000000000 +0530
++++ b/src/GroupMenuItem.cpp	2026-12-04 22:22:21.396234607 +0530
 @@ -22,6 +22,7 @@
  #endif
  
@@ -235,8 +240,8 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/GroupMenuItem.cpp b/src/GroupMenuItem.cp
  				scale *= scale_factor;
  				thumbnail = gdk_pixbuf_scale_simple(pixbuf,
 diff -ruN -x '*.bak*' -x '*.orig' a/src/GroupMenuItem.hpp b/src/GroupMenuItem.hpp
---- a/src/GroupMenuItem.hpp	2026-12-04 22:43:30.264979937 +0530
-+++ b/src/GroupMenuItem.hpp	2026-12-04 22:43:30.270056637 +0530
+--- a/src/GroupMenuItem.hpp	2026-03-02 17:41:41.000000000 +0530
++++ b/src/GroupMenuItem.hpp	2026-12-04 22:22:21.395642054 +0530
 @@ -38,6 +38,7 @@
  	void updateLabel();
  	void updateIcon();
@@ -256,8 +261,8 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/GroupMenuItem.hpp b/src/GroupMenuItem.hp
  };
 diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.cpp b/src/MediaBar.cpp
 --- a/src/MediaBar.cpp	1970-01-01 05:30:00.000000000 +0530
-+++ b/src/MediaBar.cpp	2026-12-04 22:43:30.273296214 +0530
-@@ -0,0 +1,203 @@
++++ b/src/MediaBar.cpp	2026-12-04 23:01:44.424347556 +0530
+@@ -0,0 +1,217 @@
 +/* See MediaBar.hpp */
 +#include "MediaBar.hpp"
 +
@@ -346,6 +351,20 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.cpp b/src/MediaBar.cpp
 +			g_variant_unref(metadata);
 +		}
 +		return title;
++	}
++
++	// Browsers keep their player registered after the media tab is closed: it then
++	// reads "Stopped" with nothing to play or pause. Only loaded media counts.
++	bool hasMedia(GVariant* props)
++	{
++		const char* status = "";
++		gboolean canPlay = TRUE, canPause = TRUE;
++		g_variant_lookup(props, "PlaybackStatus", "&s", &status);
++		g_variant_lookup(props, "CanPlay", "b", &canPlay);
++		g_variant_lookup(props, "CanPause", "b", &canPause);
++		if (std::strcmp(status, "Playing") == 0)
++			return true;
++		return std::strcmp(status, "Paused") == 0 && (canPlay || canPause);
 +	}
 +
 +	// Which of an application's windows is the media in? The one naming the track;
@@ -439,7 +458,7 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.cpp b/src/MediaBar.cpp
 +					return true; // busy: keep what is on screen
 +				continue;
 +			}
-+			if (!belongsTo(trackTitle(props), window, others))
++			if (!hasMedia(props) || !belongsTo(trackTitle(props), window, others))
 +			{
 +				g_variant_unref(props);
 +				continue;
@@ -463,7 +482,7 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.cpp b/src/MediaBar.cpp
 +}
 diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.hpp b/src/MediaBar.hpp
 --- a/src/MediaBar.hpp	1970-01-01 05:30:00.000000000 +0530
-+++ b/src/MediaBar.hpp	2026-12-04 22:43:30.273469106 +0530
++++ b/src/MediaBar.hpp	2026-12-04 22:22:21.351604616 +0530
 @@ -0,0 +1,25 @@
 +/* Small previous / play-pause / next pill drawn over a window preview, for windows
 + * whose application is playing media (MPRIS). Local addition. */
@@ -491,8 +510,8 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.hpp b/src/MediaBar.hpp
 +
 +#endif // MEDIA_BAR_HPP
 diff -ruN -x '*.bak*' -x '*.orig' a/src/meson.build b/src/meson.build
---- a/src/meson.build	2026-12-04 22:43:30.265975807 +0530
-+++ b/src/meson.build	2026-12-04 22:43:30.273050921 +0530
+--- a/src/meson.build	2026-03-02 17:41:41.000000000 +0530
++++ b/src/meson.build	2026-12-04 22:22:21.395202934 +0530
 @@ -13,6 +13,8 @@
    'GroupWindow.hpp',
    'Helpers.cpp',

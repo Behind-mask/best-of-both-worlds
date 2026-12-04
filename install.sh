@@ -104,7 +104,7 @@ install_dock() {
   local have
   have=$(dpkg-query -W -f='${Version}' xfce4-docklike-plugin 2>/dev/null)
   case $have in
-    *+media1) return 0 ;;
+    *+media2) return 0 ;;
     0.[0-4].*|0.5.0*|0.5.1*) ;;
     *) warn "dock plugin $have is newer than the patch; keeping the stock dock"; return 0 ;;
   esac
@@ -112,8 +112,8 @@ install_dock() {
   if sudo apt-get install -y build-essential debhelper meson pkgconf intltool libxi-dev libx11-dev \
        libice-dev libwnck-3-dev xfce4-dev-tools libxfce4ui-2-dev libxfce4panel-2.0-dev \
        libxfce4windowing-0-dev && (build_dock) &&
-     sudo apt-get install -y --allow-downgrades "$WORK"/dock/xfce4-docklike-plugin_*+media1_*.deb; then
-    echo "$have" >"$STATE/dock-previous-version"
+     sudo apt-get install -y --allow-downgrades "$WORK"/dock/xfce4-docklike-plugin_*+media2_*.deb; then
+    [ -f "$STATE/dock-previous-version" ] || echo "$have" >"$STATE/dock-previous-version"
   else
     cp "$WORK/dock-build.log" "$STATE/" 2>/dev/null
     warn "the dock build did not work; keeping the stock dock"
