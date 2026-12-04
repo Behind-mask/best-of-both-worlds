@@ -81,3 +81,16 @@ A newer package update will replace the patched plugin.
 - Theme, icons and cursors: [WhiteSur by vinceliuice](https://github.com/vinceliuice), downloaded at install.
 - Wallpaper: photo by Cassie Boca on [Unsplash](https://unsplash.com/photos/gFyy2Po7T-k), under the Unsplash License.
 - Dock: [xfce4-docklike-plugin](https://gitlab.xfce.org/panel-plugins/xfce4-docklike-plugin) and its authors.
+- Icons: `tux-menu.svg` and `file-manager-win.svg` come from the
+  [Papirus icon theme](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) (GPL-3.0).
+
+## Licence
+
+The scripts, styling and settings written for this project are under the [MIT License](LICENSE).
+Third-party parts keep their own licences and are not covered by it:
+
+- everything in `docklike/` (the plugin sources and the patch to them)
+- the two Papirus icons
+- the wallpaper (Unsplash License)
+- the launcher files in `home/.local/share/applications/` and `home/.config/autostart/` that were
+  copied from system packages and adjusted
