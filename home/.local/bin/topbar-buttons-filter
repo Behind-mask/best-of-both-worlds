@@ -1,0 +1,105 @@
+#!/usr/bin/python3
+"""Hide the top bar's window buttons while the active app draws its own (no double buttons).
+
+The buttons are the 'wckbuttons' panel plugin; its slot is clipped to nothing and restored.
+"""
+import ctypes
+import os
+import signal
+import subprocess
+
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+gi.require_version('Wnck', '3.0')
+from gi.repository import GLib, Gtk, Wnck
+
+x11 = ctypes.CDLL('libX11.so.6')
+xext = ctypes.CDLL('libXext.so.6')
+x11.XOpenDisplay.restype = ctypes.c_void_p
+dpy = ctypes.c_void_p(x11.XOpenDisplay(None))
+# a slot window can vanish while the panel restarts; that must not end the helper
+ignore = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda *_: 0)
+x11.XSetErrorHandler(ignore)
+x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+xext.XShapeCombineRectangles.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+                                         ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+xext.XShapeCombineMask.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_ulong, ctypes.c_int]
+
+
+def set_hidden(xid, hidden):
+    if hidden:    # empty bounding shape: nothing drawn, nothing clickable
+        xext.XShapeCombineRectangles(dpy, xid, 0, 0, 0, None, 0, 0, 0)
+    else:         # no mask: the normal rectangle again
+        xext.XShapeCombineMask(dpy, xid, 0, 0, 0, 0, 0)
+    x11.XSync(dpy, 0)
+
+screen = Wnck.Screen.get_default()
+state = None          # (slot window id, hidden) last applied
+
+
+def slot():
+    """X window id of the panel slot holding the buttons plugin."""
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit():
+            continue
+        try:
+            with open('/proc/%s/cmdline' % pid, 'rb') as f:
+                args = f.read().split(b'\0')
+        except OSError:
+            continue
+        if len(args) > 3 and args[0].endswith(b'wrapper-2.0') and args[1].endswith(b'/libwckbuttons.so'):
+            return int(args[3])
+    return None
+
+
+def draws_own_buttons(xid):
+    out = subprocess.run(['xprop', '-id', str(xid), '_MOTIF_WM_HINTS'], capture_output=True, text=True).stdout
+    try:
+        v = [int(p, 0) for p in out.split('=', 1)[1].split(',')]
+    except (IndexError, ValueError):
+        return False
+    return bool(v[0] & 2) and v[2] == 0       # app asked for no system title bar
+
+
+cached = None
+
+
+def apply(force=False):
+    global state, cached
+    if cached is None:
+        cached = slot()
+    win = screen.get_active_window()
+    hide = bool(win) and draws_own_buttons(win.get_xid())
+    if cached is None or (state == (cached, hide) and not force):
+        return
+    set_hidden(cached, hide)
+    state = (cached, hide)
+
+
+def refresh():
+    """Re-apply every second: a reloaded panel can reuse the same window id for a
+    new, unclipped slot, so comparing ids is not enough."""
+    global cached
+    cached = slot()
+    apply(force=True)
+    return True
+
+
+def quit_():
+    if cached:
+        set_hidden(cached, False)
+    Gtk.main_quit()
+
+
+screen.connect('active-window-changed', lambda *_: apply())
+screen.force_update()
+cached = slot()
+apply(force=True)
+GLib.timeout_add_seconds(1, refresh)
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, s, quit_)
+with open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "topbar-buttons-filter.pid"), "w") as f:
+    f.write(str(os.getpid()))
+Gtk.main()

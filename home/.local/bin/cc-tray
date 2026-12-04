@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+# macOS-style Wi-Fi and Bluetooth icons for the Xfce top bar.
+# Clicking an icon opens the matching Control Center view right under it.
+# Uses D-Bus (NetworkManager, BlueZ) — no polling of command-line tools.
+import os, subprocess
+import gi
+gi.require_version('Gtk', '3.0'); gi.require_version('NM', '1.0')
+from gi.repository import Gtk, Gdk, GLib, Gio, NM
+
+CC = os.path.expanduser('~/.local/bin/control-center')
+SIZE = 16
+
+
+def is_dark():
+    s = Gtk.Settings.get_default()
+    return 'Dark' in (s.props.gtk_theme_name or '')
+
+
+def symbolic_pixbuf(name):
+    theme = Gtk.IconTheme.get_default()
+    info = theme.lookup_icon(name, SIZE, Gtk.IconLookupFlags.FORCE_SIZE)
+    if info is None:
+        info = theme.lookup_icon('image-missing', SIZE, 0)
+    fg = Gdk.RGBA(); fg.parse('#ffffff' if is_dark() else '#1d1d1f')
+    try:
+        pb, _ = info.load_symbolic(fg, None, None, None)
+    except Exception:
+        pb = info.load_icon()
+    return pb
+
+
+def open_view(view, icon):
+    ok, _screen, area, _orient = icon.get_geometry()
+    args = [CC, f'--{view}']
+    if ok:
+        args.append(f'--anchor={area.x + area.width // 2}')
+    subprocess.Popen(args)
+
+
+class WifiIcon:
+    def __init__(self):
+        self.icon = Gtk.StatusIcon(); self.icon.set_name('cc-wifi'); self.icon.set_title('Wi-Fi')
+        self.icon.connect('activate', lambda i: open_view('wifi', i))
+        self.icon.connect('popup-menu', lambda i, b, t: open_view('wifi', i))
+        self.client = NM.Client.new(None)
+        for sig in ('notify::wireless-enabled', 'notify::primary-connection', 'notify::state',
+                    'notify::activating-connection', 'device-added', 'device-removed'):
+            self.client.connect(sig, lambda *a: self.update())
+        GLib.timeout_add_seconds(15, lambda: (self.update(), True)[1])   # signal strength refresh
+        self.update()
+
+    def update(self):
+        tip = 'Wi-Fi: Off'
+        name = 'network-wireless-offline-symbolic'
+        if self.client.wireless_get_enabled():
+            name = 'network-wireless-disconnected-symbolic'; tip = 'Wi-Fi: Not Connected'
+            for d in self.client.get_devices():
+                if isinstance(d, NM.DeviceWifi):
+                    ap = d.get_active_access_point()
+                    if d.get_state() == NM.DeviceState.ACTIVATED and ap:
+                        s = ap.get_strength()
+                        lvl = 'excellent' if s >= 75 else 'good' if s >= 50 else 'ok' if s >= 25 else 'weak'
+                        name = f'network-wireless-signal-{lvl}-symbolic'
+                        ssid = ap.get_ssid()
+                        tip = 'Wi-Fi: ' + (NM.utils_ssid_to_utf8(ssid.get_data()) if ssid else 'Connected')
+                    elif d.get_state() in (NM.DeviceState.PREPARE, NM.DeviceState.CONFIG,
+                                           NM.DeviceState.IP_CONFIG, NM.DeviceState.NEED_AUTH):
+                        name = 'network-wireless-acquiring-symbolic'; tip = 'Wi-Fi: Connecting…'
+        self.icon.set_from_pixbuf(symbolic_pixbuf(name)); self.icon.set_tooltip_text(tip)
+        return False
+
+
+class BluetoothIcon:
+    def __init__(self):
+        self.icon = Gtk.StatusIcon(); self.icon.set_name('cc-bluetooth'); self.icon.set_title('Bluetooth')
+        self.icon.connect('activate', lambda i: open_view('bt', i))
+        self.icon.connect('popup-menu', lambda i, b, t: open_view('bt', i))
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        self.bus.signal_subscribe('org.bluez', 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+                                  None, None, 0, lambda *a: GLib.idle_add(self.update))
+        self.bus.signal_subscribe('org.bluez', 'org.freedesktop.DBus.ObjectManager', None,
+                                  None, None, 0, lambda *a: GLib.idle_add(self.update))
+        self.update()
+
+    def update(self):
+        powered, connected = False, []
+        try:
+            objs = self.bus.call_sync('org.bluez', '/', 'org.freedesktop.DBus.ObjectManager',
+                                      'GetManagedObjects', None, None, 0, 2000, None).unpack()[0]
+            for path, ifs in objs.items():
+                if 'org.bluez.Adapter1' in ifs and ifs['org.bluez.Adapter1'].get('Powered'):
+                    powered = True
+                d = ifs.get('org.bluez.Device1')
+                if d and d.get('Connected'):
+                    connected.append(d.get('Alias') or d.get('Name') or 'Device')
+        except Exception:
+            pass
+        name = ('bluetooth-active-symbolic' if powered else 'bluetooth-disabled-symbolic')
+        tip = 'Bluetooth: ' + (', '.join(connected) if connected else ('On' if powered else 'Off'))
+        self.icon.set_from_pixbuf(symbolic_pixbuf(name)); self.icon.set_tooltip_text(tip)
+        return False
+
+
+def main():
+    bt = BluetoothIcon()
+    wifi = WifiIcon()
+    # redraw icons in the right color when light/dark mode changes
+    Gtk.Settings.get_default().connect('notify::gtk-theme-name', lambda *a: (wifi.update(), bt.update()))
+    Gtk.main()
+
+
+if __name__ == '__main__':
+    main()

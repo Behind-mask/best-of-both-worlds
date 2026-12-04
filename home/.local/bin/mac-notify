@@ -1,0 +1,839 @@
+#!/usr/bin/python3
+"""macOS-style notification banners for Xfce.
+
+Replaces xfce4-notifyd as org.freedesktop.Notifications and also announces
+Bluetooth, charger, battery and Wi-Fi events. Undo: ~/.local/bin/mac-notify-undo
+"""
+import html
+import os
+import re
+import signal
+import sys
+import time
+
+import cairo
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+gi.require_version('PangoCairo', '1.0')
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
+
+BUS_NAME = 'org.freedesktop.Notifications'
+PATH = '/org/freedesktop/Notifications'
+SERVER = 'mac-notify'
+WIDTH = 360          # card width
+PAD = 18             # transparent room around the card for its shadow
+EDGE = 10            # gap from the screen edge / top bar
+GAP = 10             # gap between cards
+MAX_CARDS = 4
+DEFAULT_SECONDS = 6
+MAX_BROWSER_SECONDS = 7
+TEAMS_HOSTS = ('teams.cloud.microsoft', 'teams.microsoft.com', 'teams.live.com')
+TEAMS_ICON = os.path.expanduser(
+    '~/.local/share/icons/hicolor/512x512/apps/brave-ompifgpmddkgmclendfeacglnodjjndh-Default.png')
+
+XML = """<node><interface name="org.freedesktop.Notifications">
+<method name="GetCapabilities"><arg type="as" direction="out"/></method>
+<method name="Notify">
+ <arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/>
+ <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/>
+ <arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/>
+</method>
+<method name="CloseNotification"><arg type="u" direction="in"/></method>
+<method name="GetServerInformation">
+ <arg type="s" direction="out"/><arg type="s" direction="out"/>
+ <arg type="s" direction="out"/><arg type="s" direction="out"/>
+</method>
+<signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
+<signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
+</interface></node>"""
+
+CSS = """
+window.macnotify, window.macnotify decoration { background: transparent; box-shadow: none; }
+.macnotify .card {
+  background-color: %(bg)s; border: 1px solid %(border)s; border-radius: 18px;
+  padding: 13px 14px; box-shadow: 0 6px 16px rgba(0,0,0,%(shadow)s);
+}
+.macnotify label { color: %(fg)s; text-shadow: none; font-family: Inter, Roboto, sans-serif; }
+.macnotify label.title { font-weight: 700; font-size: 10.5pt; }
+.macnotify label.body { font-size: 10.5pt; }
+.macnotify label.dim { color: %(dim)s; font-size: 9pt; }
+.macnotify button {
+  background-image: none; background-color: %(button)s; color: %(fg)s;
+  border: none; box-shadow: none; text-shadow: none; outline: none;
+}
+.macnotify button:hover { background-color: %(hover)s; }
+.macnotify button.pill { border-radius: 9px; padding: 3px 12px; min-height: 22px; }
+.macnotify button.close {
+  background-color: %(close)s; border: 1px solid %(border)s; border-radius: 50%%;
+  min-width: 22px; min-height: 22px; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+}
+.macnotify button.close label { font-size: 11pt; font-weight: 600; }
+.macnotify progressbar trough { min-height: 6px; border: none; border-radius: 3px; background: %(button)s; }
+.macnotify progressbar progress { min-height: 6px; border: none; border-radius: 3px; background: #0a84ff; }
+"""
+LIGHT = dict(bg='rgba(244,244,246,0.97)', border='rgba(0,0,0,0.10)', shadow='0.22',
+             fg='#1d1d1f', dim='#6e6e73', button='rgba(0,0,0,0.07)', hover='rgba(0,0,0,0.13)',
+             close='#f4f4f6')
+DARK = dict(bg='rgba(42,42,46,0.97)', border='rgba(255,255,255,0.13)', shadow='0.45',
+            fg='#f5f5f7', dim='#a1a1a6', button='rgba(255,255,255,0.11)',
+            hover='rgba(255,255,255,0.19)', close='#45454a')
+
+BLUE, GREEN, RED, ORANGE = '#0a84ff', '#30b855', '#ff453a', '#ff9f0a'
+
+
+def log(*args):
+    print(time.strftime('%F %T'), *args, file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------- pictures
+
+def rounded(ctx, x, y, w, h, r):
+    ctx.new_sub_path()
+    ctx.arc(x + w - r, y + r, r, -1.5708, 0)
+    ctx.arc(x + w - r, y + h - r, r, 0, 1.5708)
+    ctx.arc(x + r, y + h - r, r, 1.5708, 3.1416)
+    ctx.arc(x + r, y + r, r, 3.1416, 4.7124)
+    ctx.close_path()
+
+
+def picture(pixbuf, size, radius):
+    """Pixbuf fitted into a size x size square with rounded corners."""
+    scale = max(size / pixbuf.get_width(), size / pixbuf.get_height())
+    w, h = max(1, round(pixbuf.get_width() * scale)), max(1, round(pixbuf.get_height() * scale))
+    scaled = pixbuf.scale_simple(w, h, GdkPixbuf.InterpType.HYPER)
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    ctx = cairo.Context(surface)
+    rounded(ctx, 0, 0, size, size, radius)
+    ctx.clip()
+    Gdk.cairo_set_source_pixbuf(ctx, scaled, (size - w) / 2, (size - h) / 2)
+    ctx.paint()
+    return Gtk.Image.new_from_surface(surface)
+
+
+def tile(icon_name, colour, size=40):
+    """White symbolic icon on a coloured rounded square, like a macOS app icon."""
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    ctx = cairo.Context(surface)
+    c = Gdk.RGBA()
+    c.parse(colour)
+    rounded(ctx, 0, 0, size, size, size * 0.24)
+    ctx.set_source_rgb(c.red, c.green, c.blue)
+    ctx.fill()
+    theme = Gtk.IconTheme.get_default()
+    inner = int(size * 0.6)
+    info = theme.choose_icon([icon_name, 'dialog-information-symbolic'], inner,
+                             Gtk.IconLookupFlags.FORCE_SIZE)
+    if info:
+        white = Gdk.RGBA(1, 1, 1, 1)
+        pb = info.load_symbolic(white, white, white, white)[0]
+        Gdk.cairo_set_source_pixbuf(ctx, pb, (size - pb.get_width()) / 2, (size - pb.get_height()) / 2)
+        ctx.paint()
+    return Gtk.Image.new_from_surface(surface)
+
+
+def load_pixbuf(name):
+    """A pixbuf from a path, file:// URI or icon-theme name; None if not found."""
+    if not name:
+        return None
+    try:
+        if name.startswith('file://'):
+            name = GLib.filename_from_uri(name)[0]
+        if name.startswith('/'):
+            return GdkPixbuf.Pixbuf.new_from_file_at_size(name, 128, 128)
+        theme = Gtk.IconTheme.get_default()
+        if theme.has_icon(name):
+            return theme.load_icon(name, 64, Gtk.IconLookupFlags.FORCE_SIZE)
+    except GLib.Error:
+        pass
+    return None
+
+
+def hint_pixbuf(data):
+    try:
+        w, h, stride, alpha, bits, channels, raw = data
+        return GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(bytes(raw)), GdkPixbuf.Colorspace.RGB, alpha, bits, w, h, stride)
+    except Exception as e:  # malformed data from an app must not stop the banner
+        log('bad image-data', e)
+        return None
+
+
+def app_pixbuf(desktop_entry, app_name):
+    for key in (desktop_entry, app_name, app_name.lower().replace(' ', '-')):
+        if not key:
+            continue
+        try:
+            info = Gio.DesktopAppInfo.new(key + '.desktop')
+        except TypeError:
+            info = None
+        if info and info.get_icon():
+            found = Gtk.IconTheme.get_default().lookup_by_gicon(
+                info.get_icon(), 64, Gtk.IconLookupFlags.FORCE_SIZE)
+            if found:
+                return found.load_icon()
+        pb = load_pixbuf(key)
+        if pb:
+            return pb
+    return None
+
+
+# ---------------------------------------------------------------- text
+
+ORIGIN = re.compile(
+    r'\A\s*(?:<a href="https?://([^/"]+)[^"]*">[^<]*</a>|((?:[\w-]+\.)+[a-z]{2,}(?::\d+)?|localhost:\d+))[ \t]*(?:\n+|\Z)')
+
+
+def split_origin(body):
+    """Browsers put the website address as the first line; take it off."""
+    m = ORIGIN.match(body)
+    if not m:
+        return None, body
+    return (m.group(1) or m.group(2)), body[m.end():]
+
+
+def markup(text):
+    text = re.sub(r'<img[^>]*>', '', text)
+    text = re.sub(r'</?a\b[^>]*>', '', text)
+    text = text.replace('<br>', '\n').replace('<br/>', '\n').strip()
+    try:
+        Pango.parse_markup(text, -1, '\0')
+        return text
+    except GLib.Error:
+        return GLib.markup_escape_text(html.unescape(text))
+
+
+def label(text, css, lines=1, use_markup=False, chars=1):
+    w = Gtk.Label(xalign=0)
+    if use_markup:
+        w.set_markup(text)
+    else:
+        w.set_text(text)
+    w.get_style_context().add_class(css)
+    w.set_ellipsize(Pango.EllipsizeMode.END)
+    w.set_width_chars(chars)
+    w.set_max_width_chars(chars)
+    if lines > 1:
+        w.set_line_wrap(True)
+        w.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        w.set_lines(lines)
+    return w
+
+
+def play(name):
+    path = '/usr/share/sounds/freedesktop/stereo/%s.oga' % name
+    try:
+        Gio.Subprocess.new(['paplay', path], Gio.SubprocessFlags.STDERR_SILENCE)
+    except GLib.Error as e:
+        log('no sound', e)
+
+
+# ---------------------------------------------------------------- banner
+
+class Banner:
+    def __init__(self, manager, nid, spec):
+        self.m, self.id, self.spec = manager, nid, spec
+        self.timer = None
+        self.hover = False
+        self.leaving = False
+        self.x = self.y = None
+        self.opacity = 0.0
+
+        win = self.win = Gtk.Window(type=Gtk.WindowType.POPUP)
+        win.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+        win.set_title('mac-notify')
+        win.set_app_paintable(True)
+        visual = win.get_screen().get_rgba_visual()
+        if visual:
+            win.set_visual(visual)
+        win.get_style_context().add_class('macnotify')
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card.get_style_context().add_class('card')
+        card.set_size_request(WIDTH, -1)
+        for side in ('start', 'end', 'top', 'bottom'):
+            getattr(card, 'set_margin_' + side)(PAD)
+        row = Gtk.Box(spacing=12)
+        card.pack_start(row, False, False, 0)
+
+        icon = spec['icon']()
+        icon.set_valign(Gtk.Align.CENTER)
+        row.pack_start(icon, False, False, 0)
+
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        text.set_valign(Gtk.Align.CENTER)
+        row.pack_start(text, True, True, 0)
+        head = Gtk.Box(spacing=8)
+        head.pack_start(label(spec['title'], 'title'), True, True, 0)
+        now = label('now', 'dim', chars=3)
+        now.set_ellipsize(Pango.EllipsizeMode.NONE)
+        head.pack_end(now, False, False, 0)
+        text.pack_start(head, False, False, 0)
+
+        low = Gtk.Box(spacing=10)
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        if spec.get('source'):
+            words.pack_start(label(spec['source'], 'dim'), False, False, 0)
+        if spec['body']:
+            words.pack_start(label(spec['body'], 'body', lines=3, use_markup=True), False, False, 0)
+        if spec.get('value') is not None:
+            bar = Gtk.ProgressBar()
+            bar.set_fraction(max(0, min(100, spec['value'])) / 100)
+            bar.set_margin_top(6)
+            words.pack_start(bar, False, False, 0)
+        low.pack_start(words, True, True, 0)
+        if spec.get('thumb'):
+            thumb = picture(spec['thumb'], 38, 19 if spec.get('round') else 8)
+            thumb.set_valign(Gtk.Align.CENTER)
+            low.pack_end(thumb, False, False, 0)
+        text.pack_start(low, False, False, 0)
+
+        if spec['buttons']:
+            buttons = Gtk.Box(spacing=8, homogeneous=True)
+            for key, title in spec['buttons']:
+                b = Gtk.Button(label=title)
+                b.get_style_context().add_class('pill')
+                b.connect('clicked', lambda _b, k=key: self.m.invoke(self, k))
+                buttons.pack_start(b, True, True, 0)
+            card.pack_start(buttons, False, False, 0)
+
+        overlay = Gtk.Overlay()
+        overlay.add(card)
+        self.close = Gtk.Button(label='×')
+        self.close.get_style_context().add_class('close')
+        self.close.set_halign(Gtk.Align.START)
+        self.close.set_valign(Gtk.Align.START)
+        self.close.set_margin_start(PAD - 8)
+        self.close.set_margin_top(PAD - 8)
+        self.close.set_no_show_all(True)
+        self.close.get_child().show()
+        self.close.connect('clicked', lambda *_: self.m.close(self.id, 2))
+        overlay.add_overlay(self.close)
+
+        events = Gtk.EventBox()
+        events.set_visible_window(False)
+        events.add(overlay)
+        events.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK |
+                          Gdk.EventMask.BUTTON_RELEASE_MASK)
+        events.connect('enter-notify-event', self.on_hover, True)
+        events.connect('leave-notify-event', self.on_hover, False)
+        events.connect('button-release-event', self.on_click)
+        win.add(events)
+        # the buttons have their own pointer areas: the pointer can leave the banner from one
+        targets = [self.close]
+        if spec['buttons']:
+            targets += buttons.get_children()
+        for b in targets:
+            b.connect('enter-notify-event', self.on_hover, True)
+            b.connect('leave-notify-event', self.on_hover, False)
+
+        self.width = WIDTH + 2 * PAD
+        events.show_all()
+        self.height = events.get_preferred_height_for_width(self.width)[1]
+        win.set_default_size(self.width, self.height)
+        win.set_size_request(self.width, self.height)
+        win.connect('size-allocate', self.shape)
+        self.card = card
+
+    def shape(self, win, alloc):
+        # Clicks on the transparent shadow area go to whatever is underneath.
+        self.height = alloc.height
+        region = cairo.Region(cairo.RectangleInt(PAD - 8, PAD - 8, alloc.width - 2 * PAD + 8,
+                                                 alloc.height - 2 * PAD + 8))
+        win.input_shape_combine_region(region)
+
+    def on_hover(self, _w, event, inside):
+        if event.detail == Gdk.NotifyType.INFERIOR:
+            return False
+        if not inside:
+            # moving onto the cross or a button also counts as "leaving": ignore that,
+            # or the cross vanishes from under the pointer
+            x, y = self.spot(event)
+            if PAD - 8 < x < self.width - PAD - 1 and PAD - 8 < y < self.height - PAD - 1:
+                return False
+        self.hover = inside
+        self.close.set_visible(inside)
+        self.arm() if not inside else self.disarm()
+        return False
+
+    def spot(self, event):
+        """Where the pointer is inside the banner's window."""
+        _ok, ox, oy = self.win.get_window().get_origin()
+        return event.x_root - ox, event.y_root - oy
+
+    def near_cross(self, event):
+        """True on the corner cross or just beside it (it is a small target)."""
+        x, y = self.spot(event)
+        reach = PAD - 8 + 22 + 10            # its margin, its size, and some slack
+        return x <= reach and y <= reach
+
+    def on_click(self, _w, event):
+        # clicks on the cross and the action buttons also arrive here: leave those to the button
+        if isinstance(Gtk.get_event_widget(event), Gtk.Button):
+            return False
+        if self.leaving:
+            return True
+        if event.button == 1 and 'default' in self.spec['actions'] and not self.near_cross(event):
+            self.m.invoke(self, 'default')
+        else:
+            self.m.close(self.id, 2)
+        return True
+
+    def disarm(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+
+    def arm(self):
+        self.disarm()
+        if self.spec['seconds'] and not self.leaving:
+            self.timer = GLib.timeout_add(int(self.spec['seconds'] * 1000), self.expire)
+
+    def expire(self):
+        self.timer = None
+        self.m.close(self.id, 1)
+        return False
+
+
+class Manager:
+    def __init__(self):
+        self.banners = []      # newest first
+        self.leaving = []
+        self.next_id = 1
+        self.tags = {}
+        self.tick = None
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), self.css, Gtk.STYLE_PROVIDER_PRIORITY_USER + 10)
+        Gtk.Settings.get_default().connect('notify::gtk-theme-name', lambda *_: self.restyle())
+        self.restyle()
+
+    def restyle(self):
+        dark = 'dark' in (Gtk.Settings.get_default().get_property('gtk-theme-name') or '').lower()
+        self.css.load_from_data((CSS % (DARK if dark else LIGHT)).encode())
+
+    def do_not_disturb(self):
+        try:
+            r = self.bus.call_sync('org.xfce.Xfconf', '/org/xfce/Xfconf', 'org.xfce.Xfconf',
+                                   'GetProperty', GLib.Variant('(ss)', ('xfce4-notifyd', '/do-not-disturb')),
+                                   None, Gio.DBusCallFlags.NONE, 500, None)
+            return bool(r.unpack()[0])
+        except GLib.Error:
+            return False
+
+    def new_id(self):
+        self.next_id += 1
+        return self.next_id
+
+    def signal(self, name, signature, *values):
+        self.bus.emit_signal(None, PATH, BUS_NAME, name, GLib.Variant(signature, values))
+
+    def invoke(self, banner, key):
+        self.signal('ActionInvoked', '(us)', banner.id, key)
+        self.close(banner.id, 2)
+
+    def find(self, nid):
+        return next((b for b in self.banners if b.id == nid), None)
+
+    def show(self, spec, nid=0, tag=None):
+        if tag:
+            nid = self.tags.get(tag, nid)
+        old = self.find(nid) if nid else None
+        nid = nid or self.new_id()
+        if tag:
+            self.tags[tag] = nid
+        if self.do_not_disturb() and not spec['critical']:
+            if old:
+                self.drop(old)
+            GLib.idle_add(lambda: self.signal('NotificationClosed', '(uu)', nid, 1) and False)
+            return nid
+        banner = Banner(self, nid, spec)
+        if old:                       # update in place
+            i = self.banners.index(old)
+            banner.x, banner.y, banner.opacity = old.x, old.y, old.opacity
+            old.disarm()
+            old.win.destroy()
+            self.banners[i] = banner
+        else:
+            self.banners.insert(0, banner)
+        while len(self.banners) > MAX_CARDS:
+            # prefer dropping the oldest banner that would time out anyway
+            extra = next((b for b in reversed(self.banners[1:]) if b.spec['seconds']), self.banners[-1])
+            self.close(extra.id, 1)
+        self.place()
+        banner.win.set_opacity(banner.opacity)
+        banner.win.move(int(banner.x), int(banner.y))
+        banner.win.show()
+        banner.arm()
+        self.animate()
+        return nid
+
+    def close(self, nid, reason):
+        b = self.find(nid)
+        if b:
+            self.drop(b)
+            self.signal('NotificationClosed', '(uu)', nid, reason)
+
+    def drop(self, b):
+        b.disarm()
+        b.leaving = True
+        self.banners.remove(b)
+        self.leaving.append(b)
+        self.animate()
+
+    def targets(self):
+        display = Gdk.Display.get_default()
+        monitor = display.get_primary_monitor() or display.get_monitor(0)
+        geo, work = monitor.get_geometry(), monitor.get_workarea()
+        x = geo.x + geo.width - WIDTH - PAD - EDGE
+        y = max(work.y, geo.y) + EDGE - PAD       # follows the top bar when it shows
+        out = []
+        for b in self.banners:
+            out.append((b, x, y))
+            y += b.height - 2 * PAD + GAP
+        return out, geo
+
+    def place(self):
+        for b, x, y in self.targets()[0]:
+            if b.x is None:
+                b.x, b.y = x + 80, y
+
+    def animate(self):
+        if self.tick:
+            GLib.source_remove(self.tick)
+        self.tick = GLib.timeout_add(16, self.step)
+
+    def step(self):
+        moving = False
+        out, geo = self.targets()
+        for b, x, y in out:
+            nx, ny = b.x + (x - b.x) * 0.3, b.y + (y - b.y) * 0.3
+            op = min(1.0, b.opacity + 0.14)
+            if abs(nx - x) < 1:
+                nx = x
+            if abs(ny - y) < 1:
+                ny = y
+            if (nx, ny, op) != (b.x, b.y, b.opacity):
+                moving = True
+                b.x, b.y, b.opacity = nx, ny, op
+                b.win.move(round(nx), round(ny))
+                b.win.set_opacity(op)
+        for b in list(self.leaving):
+            moving = True
+            b.opacity -= 0.13
+            b.x += 22
+            if b.opacity <= 0:
+                b.win.destroy()
+                self.leaving.remove(b)
+            else:
+                b.win.move(round(b.x), round(b.y))
+                b.win.set_opacity(b.opacity)
+        if moving:
+            return True
+        # Settled: only watch for the top bar showing/hiding while banners are up.
+        self.tick = GLib.timeout_add(120, self.watch) if self.banners else None
+        return False
+
+    def watch(self):
+        if any((round(b.x), round(b.y)) != (x, y) for b, x, y in self.targets()[0]):
+            self.tick = GLib.timeout_add(16, self.step)
+            return False
+        if not self.banners:
+            self.tick = None
+            return False
+        return True
+
+    # -- requests from apps ------------------------------------------------
+
+    def from_app(self, app, replaces, app_icon, summary, body, actions, hints, expire):
+        acts = dict(zip(actions[::2], actions[1::2]))
+        entry = hints.get('desktop-entry', '')
+        critical = hints.get('urgency', 1) == 2
+        image = None
+        data = hints.get('image-data') or hints.get('image_data') or hints.get('icon_data')
+        if data:
+            image = hint_pixbuf(data)
+        if not image:
+            image = load_pixbuf(hints.get('image-path') or hints.get('image_path'))
+        browser = bool(re.search(r'brave|chrom', (entry + ' ' + app).lower()))
+        source = None
+        round_thumb = False
+        own = None
+        if browser:
+            host, body = split_origin(body)
+            acts.pop('settings', None)
+            if host and host.split(':')[0] in TEAMS_HOSTS:
+                own = load_pixbuf(TEAMS_ICON)
+                round_thumb = True
+            else:
+                source = host
+        if not own:
+            own = load_pixbuf(app_icon) if not browser else None
+            own = own or app_pixbuf(entry, app)
+        if not own and image:
+            own, image = image, None
+        symbolic = app_icon if app_icon.endswith('-symbolic') else None
+        if own and not symbolic:
+            icon = lambda: picture(own, 40, 9)
+        else:
+            icon = lambda: tile(symbolic or 'preferences-system-notifications-symbolic', BLUE)
+        if expire == 0 or critical:
+            seconds = 0
+        elif expire < 0:
+            seconds = DEFAULT_SECONDS
+        else:
+            seconds = expire / 1000
+            if browser:
+                seconds = min(seconds, MAX_BROWSER_SECONDS)
+        if browser:
+            # no message text here: just enough to see what a site offers (reply, answer...)
+            log('web notification: teams=%s actions=%s expire=%s urgency=%s' %
+                (round_thumb, list(actions[::2]), expire, hints.get('urgency', 1)))
+        if round_thumb and not hints.get('suppress-sound') and (critical or not self.do_not_disturb()):
+            call = bool(re.search(r'\bcall(ing|s)?\b', summary + ' ' + body, re.I)) and expire == 0
+            play('phone-incoming-call' if call else 'message-new-instant')
+        value = hints.get('value')
+        tag = hints.get('x-canonical-private-synchronous')
+        spec = dict(title=summary or app, body=markup(body), source=source, icon=icon, thumb=image,
+                    round=round_thumb, actions=acts, critical=critical, seconds=seconds, value=value,
+                    buttons=[(k, v) for k, v in acts.items() if k != 'default' and v][:3])
+        return self.show(spec, replaces, ('sync', tag) if tag else None)
+
+    def event(self, tag, icon, colour, title, body, critical=False):
+        spec = dict(title=title, body=GLib.markup_escape_text(body), icon=lambda: tile(icon, colour),
+                    actions={}, buttons=[], critical=critical,
+                    seconds=0 if critical else DEFAULT_SECONDS)
+        self.show(spec, tag=tag)
+
+    def method(self, _c, _sender, _path, _iface, name, params, invocation):
+        try:
+            if name == 'Notify':
+                nid = self.from_app(*params.unpack())
+                invocation.return_value(GLib.Variant('(u)', (nid,)))
+            elif name == 'CloseNotification':
+                self.close(params.unpack()[0], 3)
+                invocation.return_value(None)
+            elif name == 'GetCapabilities':
+                caps = ['actions', 'body', 'body-hyperlinks', 'body-markup', 'icon-static']
+                invocation.return_value(GLib.Variant('(as)', (caps,)))
+            elif name == 'GetServerInformation':
+                invocation.return_value(GLib.Variant('(ssss)', (SERVER, 'local', '1.0', '1.2')))
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            invocation.return_dbus_error('local.MacNotify.Error', str(e))
+
+
+# ---------------------------------------------------------------- system events
+
+def debounce(store, key, ms, fn):
+    if key in store:
+        GLib.source_remove(store[key])
+
+    def run():
+        del store[key]
+        try:
+            fn()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        return False
+    store[key] = GLib.timeout_add(ms, run)
+
+
+class Events:
+    def __init__(self, manager):
+        self.m = manager
+        self.pending = {}
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        self.bt = {p: bool(i['org.bluez.Device1'].get('Connected'))
+                   for p, i in self.bt_objects().items() if 'org.bluez.Device1' in i}
+        up = '/org/freedesktop/UPower'
+        self.display = up + '/devices/DisplayDevice'
+        self.on_battery = self.get('org.freedesktop.UPower', up, 'org.freedesktop.UPower', 'OnBattery')
+        self.warned = set()
+        self.low_devices = set()
+        self.wifi = self.wifi_now()
+        self.subscribe('org.bluez', self.bt_changed)
+        self.subscribe('org.freedesktop.UPower', self.power_changed)
+        self.subscribe('org.freedesktop.NetworkManager', self.net_changed)
+        GLib.timeout_add_seconds(20, lambda: self.check_battery() and False)
+
+    def subscribe(self, name, handler):
+        self.bus.signal_subscribe(name, 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+                                  None, None, Gio.DBusSignalFlags.NONE, handler)
+
+    def call(self, name, path, iface, method, args=None):
+        return self.bus.call_sync(name, path, iface, method, args, None,
+                                  Gio.DBusCallFlags.NONE, 2000, None).unpack()
+
+    def get(self, name, path, iface, prop):
+        try:
+            return self.call(name, path, 'org.freedesktop.DBus.Properties', 'Get',
+                             GLib.Variant('(ss)', (iface, prop)))[0]
+        except GLib.Error:
+            return None
+
+    # Bluetooth
+    def bt_objects(self):
+        try:
+            return self.call('org.bluez', '/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects')[0]
+        except GLib.Error:
+            return {}
+
+    def bt_changed(self, _c, _s, path, _i, _sig, params):
+        iface, changed, _ = params.unpack()
+        if iface == 'org.bluez.Device1' and 'Connected' in changed:
+            debounce(self.pending, path, 1800, lambda: self.bt_announce(path))
+
+    def bt_announce(self, path):
+        info = self.bt_objects().get(path, {})
+        dev = info.get('org.bluez.Device1')
+        if not dev:
+            return
+        now = bool(dev.get('Connected'))
+        if now == self.bt.get(path, False):
+            return
+        self.bt[path] = now
+        kind = dev.get('Icon', '')
+        icon = {'audio-headset': 'audio-headphones-symbolic', 'audio-headphones': 'audio-headphones-symbolic',
+                'audio-card': 'audio-speakers-symbolic', 'input-keyboard': 'input-keyboard-symbolic',
+                'input-mouse': 'input-mouse-symbolic', 'input-gaming': 'input-gaming-symbolic',
+                'phone': 'phone-symbolic'}.get(kind, 'bluetooth-active-symbolic')
+        text = 'Connected' if now else 'Disconnected'
+        battery = info.get('org.bluez.Battery1', {}).get('Percentage')
+        if now and battery is not None:
+            text += ' · Battery %d%%' % battery
+        self.m.event(('bt', path), icon, BLUE if now else '#8e8e93', dev.get('Alias', 'Bluetooth device'), text)
+
+    # Power
+    def percent(self):
+        v = self.get('org.freedesktop.UPower', self.display, 'org.freedesktop.UPower.Device', 'Percentage')
+        return None if v is None else int(round(v))
+
+    def power_changed(self, _c, _s, path, _i, _sig, params):
+        iface, changed, _ = params.unpack()
+        if 'OnBattery' in changed:
+            debounce(self.pending, 'ac', 800, self.ac_announce)
+        if 'Percentage' in changed and path == self.display:
+            debounce(self.pending, 'level', 1500, self.check_battery)
+        elif 'Percentage' in changed and 'battery_BAT' not in path:
+            debounce(self.pending, path, 1500, lambda: self.check_device(path))
+
+    def ac_announce(self):
+        now = self.get('org.freedesktop.UPower', '/org/freedesktop/UPower', 'org.freedesktop.UPower', 'OnBattery')
+        if now is None or now == self.on_battery:
+            return
+        self.on_battery = now
+        level = self.percent()
+        suffix = '' if level is None else ' · %d%%' % level
+        if now:
+            self.m.event('power', 'battery-good-symbolic', ORANGE, 'Charger unplugged', 'Running on battery' + suffix)
+            GLib.timeout_add_seconds(7, lambda: self.check_battery() and False)
+        else:
+            self.warned.clear()
+            for tag in ('lowbattery',):
+                if tag in self.m.tags:
+                    self.m.close(self.m.tags[tag], 3)
+            full = level is not None and level >= 99
+            self.m.event('power', 'battery-full-charging-symbolic', GREEN, 'Charger connected',
+                         ('Fully charged' if full else 'Charging') + suffix)
+
+    def check_battery(self):
+        level = self.percent()
+        if not self.on_battery or level is None:
+            return
+        crossed = [t for t in (20, 10, 5) if level <= t and t not in self.warned]
+        if crossed:
+            self.warned.update(crossed)
+            serious = min(crossed) <= 10
+            self.m.event('lowbattery', 'battery-caution-symbolic', RED,
+                         'Battery very low' if serious else 'Low battery',
+                         '%d%% remaining. Plug in the charger%s' % (level, ' now.' if serious else '.'),
+                         critical=serious)
+
+    def check_device(self, path):
+        get = lambda p: self.get('org.freedesktop.UPower', path, 'org.freedesktop.UPower.Device', p)
+        level, model = get('Percentage'), get('Model')
+        if level is None or not model or get('PowerSupply'):
+            return
+        if 0 < level <= 15 and path not in self.low_devices:
+            self.low_devices.add(path)
+            self.m.event(('low', path), 'battery-caution-symbolic', RED, model,
+                         'Battery low · %d%%' % level)
+        elif level > 25:
+            self.low_devices.discard(path)
+
+    # Wi-Fi
+    def wifi_now(self):
+        nm = 'org.freedesktop.NetworkManager'
+        for path in self.get(nm, '/org/freedesktop/NetworkManager', nm, 'ActiveConnections') or []:
+            iface = nm + '.Connection.Active'
+            if self.get(nm, path, iface, 'Type') == '802-11-wireless' and self.get(nm, path, iface, 'State') == 2:
+                return self.get(nm, path, iface, 'Id')
+        return None
+
+    def net_changed(self, _c, _s, path, _i, _sig, params):
+        iface, changed, _ = params.unpack()
+        if iface.startswith('org.freedesktop.NetworkManager') and \
+                {'ActiveConnections', 'State', 'PrimaryConnection'} & set(changed):
+            debounce(self.pending, 'wifi', 3000, self.wifi_announce)
+
+    def wifi_announce(self):
+        now = self.wifi_now()
+        if now == self.wifi:
+            return
+        before, self.wifi = self.wifi, now
+        if now:
+            self.m.event('wifi', 'network-wireless-signal-excellent-symbolic', BLUE, 'Wi-Fi connected', now)
+        else:
+            self.m.event('wifi', 'network-wireless-offline-symbolic', '#8e8e93', 'Wi-Fi disconnected', before)
+
+
+def main():
+    GLib.set_prgname('mac-notify')
+    manager = Manager()
+    bus = manager.bus
+    node = Gio.DBusNodeInfo.new_for_xml(XML)
+    bus.register_object(PATH, node.interfaces[0], manager.method, None, None)
+
+    def dbus(method, args, reply='(u)'):
+        return bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                             method, args, GLib.VariantType(reply), Gio.DBusCallFlags.NONE, 3000, None).unpack()[0]
+
+    def take_name():
+        return dbus('RequestName', GLib.Variant('(su)', (BUS_NAME, 4))) in (1, 4)
+
+    if not take_name():
+        # Someone else holds it. Only ever push aside the stock Xfce daemon.
+        pid = dbus('GetConnectionUnixProcessID', GLib.Variant('(s)', (BUS_NAME,)))
+        if os.path.basename(os.readlink('/proc/%d/exe' % pid)) != 'xfce4-notifyd':
+            log('notification service already running (pid %d)' % pid)
+            return 0
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(30):
+            time.sleep(0.1)
+            if take_name():
+                break
+        else:
+            log('could not take over from xfce4-notifyd')
+            return 1
+
+    try:
+        manager.events = Events(manager)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    runtime = os.environ.get('XDG_RUNTIME_DIR', '/tmp')
+    with open(os.path.join(runtime, 'mac-notify.pid'), 'w') as f:
+        f.write(str(os.getpid()))
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, s, Gtk.main_quit)
+    log('ready')
+    Gtk.main()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

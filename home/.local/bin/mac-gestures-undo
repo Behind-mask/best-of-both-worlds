@@ -1,0 +1,7 @@
+#!/bin/sh
+# Turns touchpad gestures off again. Run in a terminal (asks for your password).
+rm -f "$HOME/.config/autostart/mac-gestures.desktop"
+for p in $(ps -u "$(id -u)" -o pid=,args= | awk '$2 ~ /python3$/ && $3 ~ /\/mac-gestures$/ {print $1}'); do kill "$p"; done
+sudo sh -c 'rm -f /etc/udev/rules.d/71-mac-gestures.rules; udevadm control --reload
+for n in /dev/input/event*; do udevadm info -q property "$n" | grep -qx ID_INPUT_TOUCHPAD=1 && setfacl -b "$n"; done'
+echo "Gestures are off. The overview app can be removed with: sudo apt remove xfdashboard"

@@ -1,0 +1,137 @@
+#!/usr/bin/python3 -I
+"""Recent items for a dock icon's right-click menu.
+
+Usage: dock-recents /path/to/app.desktop
+Prints lines of  label <TAB> icon-name <TAB> command  (used by the patched docklike plugin).
+"""
+import json
+import os
+import shlex
+import sqlite3
+import sys
+import xml.etree.ElementTree as ET
+from urllib.parse import unquote, urlparse
+
+from gi.repository import Gio, GLib
+
+LIMIT = 10
+HOME = os.path.expanduser('~')
+
+
+def emit(label, icon, argv):
+    label = ' '.join(label.split())
+    if len(label) > 60:
+        label = label[:28] + '…' + label[-31:]
+    print(label, icon, shlex.join(argv), sep='\t')
+
+
+def vscode():
+    for db in ('.vscode-shared/sharedStorage/state.vscdb', '.config/Code/User/globalStorage/state.vscdb'):
+        path = os.path.join(HOME, db)
+        if not os.path.exists(path):
+            continue
+        con = sqlite3.connect('file:%s?mode=ro' % path, uri=True, timeout=0.3)
+        row = con.execute("select value from ItemTable where key='history.recentlyOpenedPathsList'").fetchone()
+        if not row:
+            continue
+        shown = 0
+        for e in json.loads(row[0]).get('entries', []):
+            if 'folderUri' in e:
+                uri, flag, icon = e['folderUri'], '--folder-uri', 'folder'
+            elif 'workspace' in e:
+                uri, flag, icon = e['workspace'].get('configPath'), '--file-uri', 'folder'
+            else:
+                uri, flag, icon = e.get('fileUri'), '--file-uri', 'text-x-generic'
+            if not uri:
+                continue
+            u = urlparse(uri)
+            if u.scheme == 'file' and not os.path.exists(unquote(u.path)):
+                continue
+            name = os.path.basename(unquote(u.path).rstrip('/')) or uri
+            if u.scheme == 'vscode-remote':
+                # netloc is e.g. ssh-remote%2B10.0.0.1: show which server, like VS Code does
+                kind, _, host = unquote(u.netloc).partition('+')
+                suffix = '  [%s: %s]' % ('SSH' if kind == 'ssh-remote' else kind, host)
+                room = 55 - len(suffix)
+                if len(name) > room > 4:          # shorten the name, never the address
+                    name = name[:room - 1] + '…'
+                name += suffix
+            emit(name, icon, ['/usr/bin/code', flag, uri])
+            shown += 1
+            if shown == LIMIT:
+                break
+        return
+
+
+def recent_files():
+    """(path, mime, set of program names that used it), newest first."""
+    path = os.path.join(GLib.get_user_data_dir(), 'recently-used.xbel')
+    if not os.path.exists(path):
+        return []
+    out = []
+    for b in ET.parse(path).getroot().findall('bookmark'):
+        u = urlparse(b.get('href', ''))
+        if u.scheme != 'file':
+            continue
+        file = unquote(u.path)
+        if not os.path.exists(file):
+            continue
+        mime, users = '', set()
+        for node in b.iter():
+            tag = node.tag.rsplit('}', 1)[-1]
+            if tag == 'mime-type':
+                mime = node.get('type', '')
+            elif tag == 'application':
+                words = node.get('exec', '').strip("'").split()
+                if words:
+                    users.add(os.path.basename(words[0]).lower())
+        out.append((b.get('modified', ''), file, mime, users))
+    return [x[1:] for x in sorted(out, reverse=True)]
+
+
+def file_manager():
+    seen = []
+    for file, _mime, _users in recent_files():
+        folder = file if os.path.isdir(file) else os.path.dirname(file)
+        if folder not in seen and folder != HOME and not folder.startswith(('/tmp', HOME + '/.')):
+            seen.append(folder)
+    bookmarks = os.path.join(GLib.get_user_config_dir(), 'gtk-3.0', 'bookmarks')
+    if os.path.exists(bookmarks):
+        with open(bookmarks) as f:
+            for line in f:
+                u = urlparse(line.split(' ')[0].strip())
+                folder = unquote(u.path)
+                if u.scheme == 'file' and os.path.isdir(folder) and folder not in seen:
+                    seen.append(folder)
+    for folder in seen[:LIMIT]:
+        emit(os.path.basename(folder) or folder, 'folder', ['thunar', folder])
+
+
+def documents(desktop_file, app):
+    program = os.path.basename((app.get_commandline() or '').split(' ')[0]).lower()
+    if not program:
+        return
+    shown = 0
+    for file, mime, users in recent_files():
+        if program in users:
+            icon = Gio.content_type_get_generic_icon_name(mime) if mime else 'text-x-generic'
+            emit(os.path.basename(file), icon or 'text-x-generic', ['gio', 'launch', desktop_file, file])
+            shown += 1
+            if shown == LIMIT:
+                break
+
+
+def main(desktop_file):
+    name = os.path.basename(desktop_file).lower()
+    if 'vscode' in name or name in ('code.desktop',):
+        vscode()
+    elif 'thunar' in name or 'file-manager' in name:
+        file_manager()
+    elif not name.startswith(('brave', 'com.anthropic')):
+        app = Gio.DesktopAppInfo.new_from_filename(desktop_file)
+        if app:
+            documents(desktop_file, app)
+
+
+if __name__ == '__main__' and len(sys.argv) > 1:
+    main(sys.argv[1])

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Removes the Windows-key + arrow shortcuts (touchpad gestures stay).
+for k in Left Right Up Down; do
+    xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/<Super>$k" -r
+done
+echo "Windows-key arrow shortcuts removed."

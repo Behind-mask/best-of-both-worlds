@@ -1,0 +1,12 @@
+[user]
+pinned=thunar;lite-terminal;brave-browser;brave-ompifgpmddkgmclendfeacglnodjjndh-Default;com.microsoft.VSCode;
+indicatorStyle=1
+inactiveIndicatorStyle=1
+indicatorOrientation=0
+indicatorColorFromTheme=false
+customIndicatorColors=true
+indicatorColor=rgb(220,220,225)
+inactiveColor=rgb(150,150,155)
+noWindowsListIfSingle=false
+showPreviews=true
+previewScale=0.14

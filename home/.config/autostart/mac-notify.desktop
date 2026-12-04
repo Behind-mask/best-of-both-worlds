@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=macOS-style notifications
+Exec=systemctl --user start xfce4-notifyd.service
+OnlyShowIn=XFCE;

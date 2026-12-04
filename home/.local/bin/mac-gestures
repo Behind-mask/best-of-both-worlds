@@ -1,0 +1,242 @@
+#!/usr/bin/python3
+"""Windows-style touchpad gestures. Reads the touchpad through libinput
+(read-only, no grab) next to the synaptics X driver, which stays in charge of
+pointer, scrolling, taps and palm detection.
+
+  3 fingers up        all windows (Task View); brings windows back from desktop
+  3 fingers down      close Task View, otherwise show the desktop
+  3 fingers sideways  switch apps (keep sliding to move, lift to choose)
+  4 fingers up/down   same as 3 fingers
+  4 fingers sideways  switch desktops
+
+  mac-gestures            run (autostarted at login)
+  mac-gestures --watch    only print what the touchpad reports, do nothing
+"""
+import ctypes as C, fcntl, glob, os, select, subprocess, sys, threading, time
+
+SWIPE_MIN = 180      # travel before a swipe counts (libinput units, ~5 mm)
+SIDE_MIN = 90        # sideways is measured much shorter on this pad: while moving
+SIDE_END = 45        # ...and for a short flick, judged when the fingers lift
+SIDE_CANCELLED = 70  # ...or when the pad gives up on the gesture halfway
+SWITCH_STEP = 130    # extra travel for each further app in the switcher
+WATCH = "--watch" in sys.argv
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+LOG = os.path.expanduser("~/.cache/mac-gestures.log")
+
+def log(msg):
+    line = time.strftime("%H:%M:%S ") + msg
+    if WATCH:
+        print(line, flush=True)
+        return
+    try:
+        big = os.path.exists(LOG) and os.path.getsize(LOG) > 200_000
+        with open(LOG, "w" if big else "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+# ---------------------------------------------------------------- actions
+ui = None            # the Overview object (screens), set up in main()
+
+def desktop(step):
+    screen = ui.screen
+    screen.force_update()
+    spaces, cur = screen.get_workspaces(), screen.get_active_workspace()
+    new = cur.get_number() + step
+    if 0 <= new < len(spaces):
+        ui.remember()
+        spaces[new].activate(ui.now())
+
+def act(gesture, fingers):
+    """Runs on the screen thread."""
+    mode = ui.mode()
+    if gesture in ("left", "right"):
+        if fingers >= 4:
+            ui.close()
+            # fingers move left -> the desktop on the right slides in
+            desktop(1 if gesture == "left" else -1)
+        else:
+            ui.show("switch")
+            ui.step(1 if gesture == "right" else -1)
+    elif gesture == "up":
+        ui.screen.force_update()
+        if ui.screen.get_showing_desktop():
+            ui.screen.toggle_showing_desktop(False)
+        elif mode != "windows":
+            ui.show("windows")
+    elif gesture == "down":
+        ui.screen.force_update()
+        if mode:
+            ui.close()
+        elif not ui.screen.get_showing_desktop():
+            ui.remember()
+            ui.screen.toggle_showing_desktop(True)
+
+def switch_step(n):
+    ui.step(n)
+
+def switch_done():
+    ui.choose()          # this pad often reports a normal lift as "cancelled"
+
+def on_screen(func, *args):
+    def run():
+        try:
+            func(*args)
+        except Exception as e:
+            log("action failed: %r" % e)
+        return False
+    GLib.idle_add(run)
+
+# ---------------------------------------------------------------- libinput
+OPEN = C.CFUNCTYPE(C.c_int, C.c_char_p, C.c_int, C.c_void_p)
+CLOSE = C.CFUNCTYPE(None, C.c_int, C.c_void_p)
+
+class Interface(C.Structure):
+    _fields_ = [("open_restricted", OPEN), ("close_restricted", CLOSE)]
+
+def _open(path, flags, data):
+    try:
+        return os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as e:
+        return -e.errno
+
+iface = Interface(OPEN(_open), CLOSE(lambda fd, data: os.close(fd)))
+li = C.CDLL("libinput.so.10")
+P, D = C.c_void_p, C.c_double
+for name, res, args in [
+    ("path_create_context", P, [C.POINTER(Interface), P]),
+    ("path_add_device", P, [P, C.c_char_p]),
+    ("unref", P, [P]), ("get_fd", C.c_int, [P]), ("dispatch", C.c_int, [P]),
+    ("get_event", P, [P]), ("event_destroy", None, [P]),
+    ("event_get_type", C.c_int, [P]), ("event_get_gesture_event", P, [P]),
+    ("event_gesture_get_finger_count", C.c_int, [P]),
+    ("event_gesture_get_cancelled", C.c_int, [P]),
+    ("event_gesture_get_dx_unaccelerated", D, [P]),
+    ("event_gesture_get_dy_unaccelerated", D, [P]),
+]:
+    f = getattr(li, "libinput_" + name)
+    f.restype, f.argtypes = res, args
+
+DEVICE_REMOVED = 2
+SWIPE_BEGIN, SWIPE_UPDATE, SWIPE_END = 800, 801, 802
+
+def touchpads():
+    for sys_dir in glob.glob("/sys/class/input/event*"):
+        node = "/dev/input/" + os.path.basename(sys_dir)
+        props = subprocess.run(["udevadm", "info", "-q", "property", node],
+                               capture_output=True, text=True).stdout
+        if "ID_INPUT_TOUCHPAD=1" in props.split():
+            yield node
+
+class Gesture:
+    def __init__(self):
+        self.reset(0)
+    def reset(self, fingers):
+        self.fingers, self.x, self.y = fingers, 0.0, 0.0
+        self.fired, self.mark = None, 0.0
+
+    def fire(self, direction, fingers):
+        self.fired, self.mark = direction, self.x
+        if not WATCH:
+            on_screen(act, direction, fingers)
+
+    def handle(self, kind, g):
+        n = li.libinput_event_gesture_get_finger_count(g)
+        if kind == SWIPE_BEGIN:
+            self.reset(n)
+            return
+        if kind == SWIPE_UPDATE:
+            self.x += li.libinput_event_gesture_get_dx_unaccelerated(g)
+            self.y += li.libinput_event_gesture_get_dy_unaccelerated(g)
+            if n < 3:                     # two fingers belong to scrolling
+                return
+            if not self.fired:
+                if abs(self.x) >= SIDE_MIN and abs(self.x) > 2 * abs(self.y):
+                    self.fire("left" if self.x < 0 else "right", n)
+                elif abs(self.y) >= SWIPE_MIN and abs(self.y) > abs(self.x):
+                    self.fire("up" if self.y < 0 else "down", n)
+            elif n == 3 and self.fired in ("left", "right"):
+                while abs(self.x - self.mark) >= SWITCH_STEP:
+                    way = 1 if self.x > self.mark else -1
+                    self.mark += way * SWITCH_STEP
+                    if not WATCH:
+                        on_screen(switch_step, way)
+            return
+        if kind == SWIPE_END:
+            cancelled = li.libinput_event_gesture_get_cancelled(g)
+            enough = SIDE_CANCELLED if cancelled else SIDE_END
+            if (n >= 3 and not self.fired and abs(self.x) >= enough
+                    and abs(self.x) > 1.5 * abs(self.y)):
+                self.fire("left" if self.x < 0 else "right", n)
+            if n == 3 and self.fired in ("left", "right") and not WATCH:
+                on_screen(switch_done)
+            log("swipe fingers=%d x=%.0f y=%.0f -> %s%s" % (
+                n, self.x, self.y, self.fired or "nothing",
+                " (cancelled)" if cancelled else ""))
+
+def listen(node):
+    ctx = li.libinput_path_create_context(C.byref(iface), None)
+    try:
+        if not li.libinput_path_add_device(ctx, node.encode()):
+            return False
+        log("listening on " + node)
+        state, fd = Gesture(), li.libinput_get_fd(ctx)
+        while True:
+            li.libinput_dispatch(ctx)
+            while True:
+                ev = li.libinput_get_event(ctx)
+                if not ev:
+                    break
+                kind = li.libinput_event_get_type(ev)
+                try:
+                    if SWIPE_BEGIN <= kind <= SWIPE_END:
+                        state.handle(kind, li.libinput_event_get_gesture_event(ev))
+                except Exception as e:
+                    log("action failed: %r" % e)
+                li.libinput_event_destroy(ev)
+                if kind == DEVICE_REMOVED:
+                    return True
+            select.select([fd], [], [])
+            if not os.path.exists(node):
+                return True
+    finally:
+        li.libinput_unref(ctx)
+
+def wait_for_touchpad():
+    waiting = False
+    while True:
+        node = next((n for n in touchpads() if os.access(n, os.R_OK)), None)
+        if node and listen(node):
+            waiting = False
+        else:
+            if not waiting:
+                log("waiting for permission to read the touchpad")
+                waiting = True
+                if WATCH:
+                    return
+        time.sleep(5)
+
+def main():
+    global ui, GLib
+    if WATCH:
+        return wait_for_touchpad()
+    lock = open(os.path.join(RUNTIME, "mac-gestures.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("mac-gestures is already running")
+    sys.path.insert(0, os.path.expanduser("~/.local/share/mac-gestures"))
+    sys.dont_write_bytecode = True
+    import overview
+    from gi.repository import GLib, Gtk
+    ui = overview.Overview()
+    import snap                       # Windows-key + arrow window snapping
+    snap.Snapper(ui).listen()
+    threading.Thread(target=wait_for_touchpad, daemon=True).start()
+    Gtk.main()
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

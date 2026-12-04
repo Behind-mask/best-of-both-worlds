@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# macOS-style full screen for browsers (Super+Ctrl+F).
+# Turns the active window into an "immersive" window: it fills the screen with its
+# tabs/address bar/bookmarks tucked just above the top edge. Hovering the top of the
+# screen slides them down together with the top bar (done by ~/.local/bin/topbar-push).
+# Run again on the same window to go back to a normal maximized window.
+# The app is remembered in ~/.config/immersive-apps, so its big windows open
+# immersive automatically later (also after a restart).
+import ctypes, time, os
+
+X = ctypes.cdll.LoadLibrary('libX11.so.6')
+c_ul, c_int, c_uint, c_vp, c_long = ctypes.c_ulong, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_long
+X.XOpenDisplay.restype = c_vp
+X.XDefaultRootWindow.restype = c_ul; X.XDefaultRootWindow.argtypes = [c_vp]
+X.XInternAtom.restype = c_ul; X.XInternAtom.argtypes = [c_vp, ctypes.c_char_p, c_int]
+X.XGetWindowProperty.argtypes = [c_vp, c_ul, c_ul, c_long, c_long, c_int, c_ul,
+                                 ctypes.POINTER(c_ul), ctypes.POINTER(c_int), ctypes.POINTER(c_ul),
+                                 ctypes.POINTER(c_ul), ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte))]
+X.XChangeProperty.argtypes = [c_vp, c_ul, c_ul, c_ul, c_int, c_int, c_vp, c_int]
+X.XDeleteProperty.argtypes = [c_vp, c_ul, c_ul]
+X.XMoveResizeWindow.argtypes = [c_vp, c_ul, c_int, c_int, c_uint, c_uint]
+X.XSendEvent.argtypes = [c_vp, c_ul, c_int, c_long, c_vp]
+X.XFlush.argtypes = [c_vp]; X.XSync.argtypes = [c_vp, c_int]
+X.XFree.argtypes = [c_vp]
+X.XDisplayWidth.argtypes = [c_vp, c_int]; X.XDisplayHeight.argtypes = [c_vp, c_int]
+
+dpy = c_vp(X.XOpenDisplay(None))
+root = X.XDefaultRootWindow(dpy)
+A = lambda n: X.XInternAtom(dpy, n, 0)
+SW, SH = X.XDisplayWidth(dpy, 0), X.XDisplayHeight(dpy, 0)
+IMMERSIVE = A(b'_TOPBAR_IMMERSIVE')
+
+# toolbar heights (tabs + address bar + bookmarks) per app, in pixels
+TOOLBAR = {'brave': 115, 'chrom': 115, 'google-chrome': 115, 'vivaldi': 115,
+           'microsoft-edge': 115, 'opera': 115, 'firefox': 110}
+DEFAULT_TOOLBAR = 115
+
+
+def get_prop(w, atom):
+    t, f, n, after = c_ul(), c_int(), c_ul(), c_ul()
+    data = ctypes.POINTER(ctypes.c_ubyte)()
+    if X.XGetWindowProperty(dpy, w, atom, 0, 1024, 0, 0, ctypes.byref(t), ctypes.byref(f),
+                            ctypes.byref(n), ctypes.byref(after), ctypes.byref(data)) != 0 or not data:
+        return None, 0, b''
+    size = {8: 1, 16: 2, 32: ctypes.sizeof(c_ul)}.get(f.value, 1)
+    raw = bytes(data[:n.value * size])
+    X.XFree(data)
+    return f.value, n.value, raw
+
+
+def active_window():
+    f, n, raw = get_prop(root, A(b'_NET_ACTIVE_WINDOW'))
+    return int.from_bytes(raw[:ctypes.sizeof(c_ul)], 'little') if n else 0
+
+
+class ClientMessage(ctypes.Structure):
+    _fields_ = [('type', c_int), ('serial', c_ul), ('send_event', c_int), ('display', c_vp),
+                ('window', c_ul), ('message_type', c_ul), ('format', c_int), ('l', c_long * 5)]
+
+
+def wm_state(w, add, *atoms):
+    e = ClientMessage(type=33, send_event=1, display=dpy, window=w,
+                      message_type=A(b'_NET_WM_STATE'), format=32)
+    e.l[0] = 1 if add else 0
+    for i, a in enumerate(atoms[:2]):
+        e.l[1 + i] = a
+    e.l[3] = 2
+    X.XSendEvent(dpy, root, 0, (1 << 19) | (1 << 20), ctypes.byref(e))
+    X.XFlush(dpy)
+
+
+REMEMBER = os.path.expanduser('~/.config/immersive-apps')
+
+
+def remembered():
+    try:
+        return [l.strip() for l in open(REMEMBER) if l.strip()]
+    except OSError:
+        return []
+
+
+def remember(instance, on):
+    apps = [a for a in remembered() if a != instance] + ([instance] if on else [])
+    with open(REMEMBER, 'w') as f:
+        f.write(''.join(a + '\n' for a in apps))
+
+
+def instance_name(w):
+    _, _, raw = get_prop(w, A(b'WM_CLASS'))
+    return raw.split(b'\0')[0].decode('utf-8', 'ignore')
+
+
+def toolbar_height(w):
+    _, _, raw = get_prop(w, A(b'WM_CLASS'))
+    cls = raw.decode('utf-8', 'ignore').lower()
+    for key, h in TOOLBAR.items():
+        if key in cls:
+            return h
+    return DEFAULT_TOOLBAR
+
+
+w = active_window()
+if w:
+    MAXV, MAXH = A(b'_NET_WM_STATE_MAXIMIZED_VERT'), A(b'_NET_WM_STATE_MAXIMIZED_HORZ')
+    if get_prop(w, IMMERSIVE)[1]:
+        # leave immersive mode: back to a normal maximized window
+        X.XDeleteProperty(dpy, w, IMMERSIVE)
+        wm_state(w, True, MAXV, MAXH)
+        remember(instance_name(w), False)
+    else:
+        t = toolbar_height(w)
+        wm_state(w, False, A(b'_NET_WM_STATE_FULLSCREEN'))
+        wm_state(w, False, MAXV, MAXH)
+        X.XSync(dpy, 0)
+        time.sleep(0.15)                 # let the window manager un-maximize first
+        X.XMoveResizeWindow(dpy, w, 0, -t, SW, SH + t)
+        v = (c_ul * 1)(t)
+        X.XChangeProperty(dpy, w, IMMERSIVE, A(b'CARDINAL'), 32, 0, v, 1)
+        X.XFlush(dpy)
+        remember(instance_name(w), True)
+        time.sleep(0.3)                  # some apps restore their old size late: insist once
+        X.XMoveResizeWindow(dpy, w, 0, -t, SW, SH + t)
+    X.XSync(dpy, 0)

@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+# When the auto-hiding top bar slides in, push maximized windows down so the bar
+# doesn't cover them; when it hides again, let them use the full screen.
+# How: an invisible helper window reserves ("struts") the top strip only while the
+# bar is visible. The window manager then re-fits maximized windows by itself.
+# It also fades the bar in when it appears and out while it slides away (the panel
+# itself just pops in; moving it ourselves makes it fight back, fading doesn't).
+# Immersive browser mode (macOS full-screen style): windows marked with the
+# _TOPBAR_IMMERSIVE property (set by `immersive-toggle`, Super+Ctrl+F) sit with their
+# toolbar tucked above the screen; when the bar appears they slide down with it,
+# showing tabs/address bar/bookmarks; they stay while the pointer is on the toolbar.
+# Event-driven (sleeps until the bar moves), so it uses no CPU while idle.
+import ctypes, select, time, signal, atexit, sys, os
+
+X = ctypes.cdll.LoadLibrary('libX11.so.6')
+Xext = ctypes.cdll.LoadLibrary('libXext.so.6')
+c_ul, c_int, c_uint, c_vp = ctypes.c_ulong, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p
+
+X.XOpenDisplay.restype = c_vp
+X.XDefaultRootWindow.restype = c_ul; X.XDefaultRootWindow.argtypes = [c_vp]
+X.XInternAtom.restype = c_ul; X.XInternAtom.argtypes = [c_vp, ctypes.c_char_p, c_int]
+X.XQueryTree.argtypes = [c_vp, c_ul, ctypes.POINTER(c_ul), ctypes.POINTER(c_ul),
+                         ctypes.POINTER(ctypes.POINTER(c_ul)), ctypes.POINTER(c_uint)]
+X.XFree.argtypes = [c_vp]
+X.XSelectInput.argtypes = [c_vp, c_ul, ctypes.c_long]
+X.XTranslateCoordinates.argtypes = [c_vp, c_ul, c_ul, c_int, c_int, ctypes.POINTER(c_int),
+                                    ctypes.POINTER(c_int), ctypes.POINTER(c_ul)]
+X.XCreateSimpleWindow.restype = c_ul
+X.XCreateSimpleWindow.argtypes = [c_vp, c_ul, c_int, c_int, c_uint, c_uint, c_uint, c_ul, c_ul]
+X.XChangeProperty.argtypes = [c_vp, c_ul, c_ul, c_ul, c_int, c_int, c_vp, c_int]
+X.XMapWindow.argtypes = [c_vp, c_ul]
+X.XFlush.argtypes = [c_vp]
+X.XPending.argtypes = [c_vp]
+X.XNextEvent.argtypes = [c_vp, c_vp]
+X.XConnectionNumber.argtypes = [c_vp]
+X.XDisplayWidth.argtypes = [c_vp, c_int]
+X.XStoreName.argtypes = [c_vp, c_ul, ctypes.c_char_p]
+Xext.XShapeCombineRectangles.argtypes = [c_vp, c_ul, c_int, c_int, c_int, c_vp, c_int, c_int, c_int]
+
+ERRH = ctypes.CFUNCTYPE(c_int, c_vp, c_vp)
+_ignore = ERRH(lambda d, e: 0)
+X.XSetErrorHandler(_ignore)          # windows can vanish under us (panel restart)
+
+
+class ClassHint(ctypes.Structure):
+    _fields_ = [('res_name', ctypes.c_char_p), ('res_class', ctypes.c_char_p)]
+
+
+class Attr(ctypes.Structure):
+    _fields_ = [('x', c_int), ('y', c_int), ('width', c_int), ('height', c_int),
+                ('border_width', c_int), ('depth', c_int), ('visual', c_vp), ('root', c_ul),
+                ('c_class', c_int), ('bit_gravity', c_int), ('win_gravity', c_int), ('backing_store', c_int),
+                ('backing_planes', c_ul), ('backing_pixel', c_ul), ('save_under', c_int),
+                ('colormap', c_ul), ('map_installed', c_int), ('map_state', c_int),
+                ('all_event_masks', ctypes.c_long), ('your_event_mask', ctypes.c_long),
+                ('do_not_propagate_mask', ctypes.c_long), ('override_redirect', c_int), ('screen', c_vp)]
+
+
+X.XGetClassHint.argtypes = [c_vp, c_ul, ctypes.POINTER(ClassHint)]
+X.XGetWindowAttributes.argtypes = [c_vp, c_ul, ctypes.POINTER(Attr)]
+
+dpy = c_vp(X.XOpenDisplay(None))
+root = X.XDefaultRootWindow(dpy)
+SW = X.XDisplayWidth(dpy, 0)
+STRUCTURE = 1 << 17                  # StructureNotifyMask
+SUBSTRUCTURE = 1 << 19               # SubstructureNotifyMask
+
+
+def children(w):
+    r, p = c_ul(), c_ul(); kids = ctypes.POINTER(c_ul)(); n = c_uint()
+    if not X.XQueryTree(dpy, w, ctypes.byref(r), ctypes.byref(p), ctypes.byref(kids), ctypes.byref(n)):
+        return [], 0
+    out = [kids[i] for i in range(n.value)]
+    if kids:
+        X.XFree(kids)
+    return out, p.value
+
+
+def is_top_bar(w):
+    ch = ClassHint()
+    if not X.XGetClassHint(dpy, w, ctypes.byref(ch)) or (ch.res_name or b'') != b'xfce4-panel':
+        return None
+    a = Attr()
+    if not X.XGetWindowAttributes(dpy, w, ctypes.byref(a)):
+        return None
+    if a.width == SW and 16 <= a.height <= 60:   # full-width bar (not the 3px trigger strip or the dock)
+        return a.height
+    return None
+
+
+def find_bar():
+    """Return (panel window, its frame, height) for the full-width top bar, or None."""
+    tops, _ = children(root)
+    for t in tops:
+        h = is_top_bar(t)
+        if h:
+            return t, root, h
+        for c in children(t)[0]:
+            h = is_top_bar(c)
+            if h:
+                return c, t, h
+    return None
+
+
+def abs_y(w):
+    x, y, child = c_int(), c_int(), c_ul()
+    X.XTranslateCoordinates(dpy, w, root, 0, 0, ctypes.byref(x), ctypes.byref(y), ctypes.byref(child))
+    return y.value
+
+
+# invisible helper window that holds the reserved strip
+helper = X.XCreateSimpleWindow(dpy, root, 0, 0, 1, 1, 0, 0, 0)
+X.XStoreName(dpy, helper, b'topbar-push')
+Xext.XShapeCombineRectangles(dpy, helper, 0, 0, 0, None, 0, 0, 0)   # no visible pixels
+Xext.XShapeCombineRectangles(dpy, helper, 2, 0, 0, None, 0, 0, 0)   # never takes clicks
+A = lambda n: X.XInternAtom(dpy, n, 0)
+CARDINAL, ATOM = A(b'CARDINAL'), A(b'ATOM')
+dock = (c_ul * 1)(A(b'_NET_WM_WINDOW_TYPE_DOCK'))
+X.XChangeProperty(dpy, helper, A(b'_NET_WM_WINDOW_TYPE'), ATOM, 32, 0, dock, 1)
+states = (c_ul * 3)(A(b'_NET_WM_STATE_SKIP_TASKBAR'), A(b'_NET_WM_STATE_SKIP_PAGER'), A(b'_NET_WM_STATE_BELOW'))
+X.XChangeProperty(dpy, helper, A(b'_NET_WM_STATE'), ATOM, 32, 0, states, 3)
+STRUT, STRUT_P = A(b'_NET_WM_STRUT'), A(b'_NET_WM_STRUT_PARTIAL')
+
+current = None
+
+
+def set_strut(top):
+    global current
+    if top == current:
+        return
+    current = top
+    s = (c_ul * 4)(0, 0, top, 0)
+    sp = (c_ul * 12)(0, 0, top, 0, 0, 0, 0, 0, 0, SW - 1 if top else 0, 0, 0)
+    X.XChangeProperty(dpy, helper, STRUT, CARDINAL, 32, 0, s, 4)
+    X.XChangeProperty(dpy, helper, STRUT_P, CARDINAL, 32, 0, sp, 12)
+    X.XFlush(dpy)
+
+
+set_strut(0)
+X.XMapWindow(dpy, helper)
+X.XFlush(dpy)
+
+X.XDeleteProperty.argtypes = [c_vp, c_ul, c_ul]
+OPACITY = A(b'_NET_WM_WINDOW_OPACITY')
+SHOW_MS, HIDE_MS = 220, 180
+
+
+def set_opacity(win, f):
+    if f >= 1:
+        X.XDeleteProperty(dpy, win, OPACITY)          # fully opaque = no property
+    else:
+        v = (c_ul * 1)(int(max(0.0, f) * 0xFFFFFFFF))
+        X.XChangeProperty(dpy, win, OPACITY, CARDINAL, 32, 0, v, 1)
+    X.XFlush(dpy)
+
+
+X.XMoveWindow.argtypes = [c_vp, c_ul, c_int, c_int]
+X.XGetWindowProperty.argtypes = [c_vp, c_ul, c_ul, ctypes.c_long, ctypes.c_long, c_int, c_ul,
+                                 ctypes.POINTER(c_ul), ctypes.POINTER(c_int), ctypes.POINTER(c_ul),
+                                 ctypes.POINTER(c_ul), ctypes.POINTER(ctypes.POINTER(c_ul))]
+X.XQueryPointer.argtypes = [c_vp, c_ul, ctypes.POINTER(c_ul), ctypes.POINTER(c_ul)] + \
+    [ctypes.POINTER(c_int)] * 4 + [ctypes.POINTER(c_uint)]
+NET_CLIENT_LIST, NET_WM_STATE = A(b'_NET_CLIENT_LIST'), A(b'_NET_WM_STATE')
+NET_CUR_DESK, NET_WM_DESK = A(b'_NET_CURRENT_DESKTOP'), A(b'_NET_WM_DESKTOP')
+MAX_V, HIDDEN, FULLSCREEN = A(b'_NET_WM_STATE_MAXIMIZED_VERT'), A(b'_NET_WM_STATE_HIDDEN'), A(b'_NET_WM_STATE_FULLSCREEN')
+IMMERSIVE = A(b'_TOPBAR_IMMERSIVE')
+
+
+def prop_list(w, atom):
+    t, f, n, after = c_ul(), c_int(), c_ul(), c_ul()
+    data = ctypes.POINTER(c_ul)()
+    if X.XGetWindowProperty(dpy, w, atom, 0, 4096, 0, 0, ctypes.byref(t), ctypes.byref(f),
+                            ctypes.byref(n), ctypes.byref(after), ctypes.byref(data)) != 0 or not data:
+        return []
+    out = [data[i] for i in range(n.value)]
+    X.XFree(data)
+    return out
+
+
+def pointer_y():
+    r, c = c_ul(), c_ul(); rx, ry, wx, wy = c_int(), c_int(), c_int(), c_int(); m = c_uint()
+    X.XQueryPointer(dpy, root, ctypes.byref(r), ctypes.byref(c), ctypes.byref(rx), ctypes.byref(ry),
+                    ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(m))
+    return ry.value
+
+
+def immersive_windows():
+    """[(window, toolbar height)] for immersive windows on this workspace."""
+    cur = (prop_list(root, NET_CUR_DESK) or [0])[0]
+    out = []
+    for w in prop_list(root, NET_CLIENT_LIST):
+        v = prop_list(w, IMMERSIVE)
+        if not v:
+            continue
+        st = prop_list(w, NET_WM_STATE)
+        if FULLSCREEN in st:                     # real full screen (e.g. F11): no longer immersive
+            X.XDeleteProperty(dpy, w, IMMERSIVE)
+            continue
+        if MAX_V in st or HIDDEN in st:          # maximized by the window manager: put_back() handles it
+            continue
+        desk = (prop_list(w, NET_WM_DESK) or [cur])[0]
+        if desk in (cur, 0xFFFFFFFF):
+            out.append((w, int(v[0])))
+    return out
+
+
+# ---- remembered immersive apps: their big new windows open immersive (also after login)
+REMEMBER = os.path.expanduser('~/.config/immersive-apps')
+TOOLBAR = {'brave': 115, 'chrom': 115, 'google-chrome': 115, 'vivaldi': 115,
+           'microsoft-edge': 115, 'opera': 115, 'firefox': 110}
+X.XDisplayHeight.argtypes = [c_vp, c_int]
+SH = X.XDisplayHeight(dpy, 0)
+X.XMoveResizeWindow.argtypes = [c_vp, c_ul, c_int, c_int, c_uint, c_uint]
+X.XSendEvent.argtypes = [c_vp, c_ul, c_int, ctypes.c_long, c_vp]
+WIN_TYPE, TYPE_NORMAL = A(b'_NET_WM_WINDOW_TYPE'), A(b'_NET_WM_WINDOW_TYPE_NORMAL')
+MAX_H = A(b'_NET_WM_STATE_MAXIMIZED_HORZ')
+
+
+class ClientMessage(ctypes.Structure):
+    _fields_ = [('type', c_int), ('serial', c_ul), ('send_event', c_int), ('display', c_vp),
+                ('window', c_ul), ('message_type', c_ul), ('format', c_int), ('l', ctypes.c_long * 5)]
+
+
+def remembered():
+    try:
+        return {l.strip() for l in open(REMEMBER) if l.strip()}
+    except OSError:
+        return set()
+
+
+def instance_of(w):
+    ch = ClassHint()
+    if not X.XGetClassHint(dpy, w, ctypes.byref(ch)):
+        return ''
+    return (ch.res_name or b'').decode('utf-8', 'ignore')
+
+
+def try_auto_immersive(w):
+    """True when the window was handled (made immersive or not eligible)."""
+    if prop_list(w, IMMERSIVE):
+        return True
+    inst = instance_of(w)
+    if not inst or inst not in remembered():
+        return True
+    types = prop_list(w, WIN_TYPE)
+    if types and TYPE_NORMAL not in types:
+        return True
+    st = prop_list(w, NET_WM_STATE)
+    if FULLSCREEN in st or HIDDEN in st:
+        return False
+    a = Attr()
+    if not X.XGetWindowAttributes(dpy, w, ctypes.byref(a)) or a.map_state != 2:
+        return False
+    big = MAX_V in st or (a.width >= SW * 0.9 and a.height >= SH * 0.8)
+    if not big:
+        return False                      # small pop-up (or not sized yet): leave it
+    t = next((v for k, v in TOOLBAR.items() if k in inst.lower()), 115)
+    e = ClientMessage(type=33, send_event=1, display=dpy, window=w, message_type=NET_WM_STATE, format=32)
+    e.l[0] = 0; e.l[1] = MAX_V; e.l[2] = MAX_H; e.l[3] = 2
+    X.XSendEvent(dpy, root, 0, (1 << 19) | (1 << 20), ctypes.byref(e))
+    X.XSync(dpy, 0)
+    time.sleep(0.15)
+    X.XMoveResizeWindow(dpy, w, 0, -t, SW, SH + t)
+    v = (c_ul * 1)(t)
+    X.XChangeProperty(dpy, w, IMMERSIVE, CARDINAL, 32, 0, v, 1)
+    X.XFlush(dpy)
+    time.sleep(0.3)
+    X.XMoveResizeWindow(dpy, w, 0, -t, SW, SH + t)
+    X.XFlush(dpy)
+    return True
+
+
+BUTTON1_MASK = 1 << 8
+
+
+def button1_down():
+    r, c = c_ul(), c_ul(); rx, ry, wx, wy = c_int(), c_int(), c_int(), c_int(); m = c_uint()
+    X.XQueryPointer(dpy, root, ctypes.byref(r), ctypes.byref(c), ctypes.byref(rx), ctypes.byref(ry),
+                    ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(m))
+    return bool(m.value & BUTTON1_MASK)
+
+
+def watch_immersive():
+    """Immersive windows that the window manager maximized (xfwm4 'tile on move' maximizes a
+    window dragged to the top edge; Alt+F10 does too). Put them straight back into immersive
+    mode once the mouse button is released. Leaving immersive mode is Super+Ctrl+F only."""
+    for w in prop_list(root, NET_CLIENT_LIST):
+        if not prop_list(w, IMMERSIVE):
+            continue
+        X.XSelectInput(dpy, w, 1 << 22)          # PropertyChangeMask: wake up when its state changes
+        st = prop_list(w, NET_WM_STATE)
+        if MAX_V not in st or FULLSCREEN in st or HIDDEN in st or button1_down():
+            continue
+        t = int(prop_list(w, IMMERSIVE)[0])
+        e = ClientMessage(type=33, send_event=1, display=dpy, window=w, message_type=NET_WM_STATE, format=32)
+        e.l[0] = 0; e.l[1] = MAX_V; e.l[2] = MAX_H; e.l[3] = 2      # remove maximized
+        X.XSendEvent(dpy, root, 0, (1 << 19) | (1 << 20), ctypes.byref(e))
+        X.XSync(dpy, 0)
+        time.sleep(0.15)                          # let the window manager un-maximize first
+        bar_height = bar[2] if bar else 30
+        y = bar_height if shown else (0 if hold else -t)
+        X.XMoveResizeWindow(dpy, w, 0, y, SW, SH + t)
+        X.XFlush(dpy)
+
+
+def animate(win, op_from, op_to, st_to, ms, moves=()):
+    """Maximized apps step once (via the reserved strip); immersive windows SLIDE
+    (moving a window is cheap, it isn't redrawn); the bar fades."""
+    set_strut(st_to)
+    moves = [(w, abs_y(w), y1) for w, y1 in moves]
+    t0 = time.monotonic()
+    while True:
+        t = min(1.0, (time.monotonic() - t0) * 1000 / ms)
+        e = 1 - (1 - t) ** 3                         # ease-out
+        if win is not None:
+            set_opacity(win, op_from + (op_to - op_from) * e)
+        for w, y0, y1 in moves:
+            X.XMoveWindow(dpy, w, 0, int(round(y0 + (y1 - y0) * e)))
+        X.XFlush(dpy)
+        if t >= 1.0:
+            return
+        time.sleep(1 / 120)
+
+
+def restore(*_):
+    """Never leave the bar invisible or the top strip reserved when we exit."""
+    try:
+        if bar:
+            set_opacity(bar[0], 1)
+        set_strut(0)
+    except Exception:
+        pass
+
+
+def on_signal(*_):
+    restore(); sys.exit(0)
+
+
+atexit.register(restore)
+signal.signal(signal.SIGTERM, on_signal)
+signal.signal(signal.SIGINT, on_signal)
+signal.signal(signal.SIGHUP, on_signal)
+
+fd = X.XConnectionNumber(dpy)
+ev = ctypes.create_string_buffer(192)
+bar = None
+shown = False
+hold = False            # immersive toolbar kept down (bar gone, pointer on toolbar)
+hold_since = None
+X.XSync.argtypes = [c_vp, c_int]
+X.XSelectInput(dpy, root, 1 << 22)                   # PropertyChangeMask: notice new windows
+known_clients = set()
+pending = {}                                         # new window -> first seen
+while True:
+    # new windows of remembered immersive apps (checked for a few seconds while they settle)
+    clients = set(prop_list(root, NET_CLIENT_LIST))
+    for w in clients - known_clients:
+        pending[w] = time.monotonic()
+    known_clients = clients
+    for w, since in list(pending.items()):
+        if w not in clients or time.monotonic() - since > 6 or try_auto_immersive(w):
+            pending.pop(w, None)
+    if bar is None:
+        bar = find_bar()
+        if bar is None:
+            set_strut(0)
+            time.sleep(2)
+            continue
+        X.XSelectInput(dpy, bar[0], STRUCTURE)
+        if bar[1] != root:
+            X.XSelectInput(dpy, bar[1], STRUCTURE)
+        shown = abs_y(bar[0]) >= 0
+        set_opacity(bar[0], 1 if shown else 0)       # keep it invisible while tucked away
+        set_strut(bar[2] if shown else 0)
+    win, frame, h = bar
+    a = Attr()
+    if not X.XGetWindowAttributes(dpy, win, ctypes.byref(a)) or a.map_state != 2:
+        bar = None                   # panel restarted or unmapped: look again
+        shown = False
+        set_strut(0)
+        time.sleep(1)
+        continue
+    y = abs_y(win)
+    if not shown and y >= 0:
+        # bar just popped in: fade it in, maximized apps step down, immersive ones slide down
+        shown = True; hold = False
+        animate(win, 0.0, 1.0, h, SHOW_MS, [(w, h) for w, t in immersive_windows()])
+    elif shown and y < 0:
+        # bar started hiding: keep an immersive toolbar down if the pointer is on it
+        shown = False
+        imm = immersive_windows()
+        py = pointer_y()
+        keep = [(w, t) for w, t in imm if py < t + h]
+        hold = bool(keep)
+        hold_since = None
+        animate(win, 1.0, 0.0, 0, HIDE_MS,
+                [(w, 0) for w, t in keep] + [(w, -t) for w, t in imm if (w, t) not in keep])
+    elif hold and not shown:
+        # toolbar is down without the bar: tuck it away once the pointer leaves it
+        imm = immersive_windows()
+        py = pointer_y()
+        if not imm:
+            hold = False
+        elif all(py > t + 10 for w, t in imm):
+            hold_since = hold_since or time.monotonic()
+            if time.monotonic() - hold_since > 0.35:
+                hold = False
+                animate(None, 0, 0, 0, HIDE_MS, [(w, -t) for w, t in imm])
+        else:
+            hold_since = None
+    watch_immersive()
+    # sleep until the bar moves (poll the pointer quickly only while a toolbar is held down)
+    select.select([fd], [], [], 0.05 if hold else 0.3 if pending else 3)
+    while X.XPending(dpy):
+        X.XNextEvent(dpy, ev)

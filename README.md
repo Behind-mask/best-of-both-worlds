@@ -1,0 +1,83 @@
+# Best of Both Worlds
+
+A macOS look with the good bits of Windows, for Linux Lite 8.2 (Xfce 4.20, X11).
+Top bar with global menu, glassy dock with live previews, Control Center, notification banners,
+touchpad gestures, window snapping, Task View and light/dark mode.
+
+## Install (one command)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Behind-mask/best-of-both-worlds/main/install.sh | bash
+```
+
+Then save your work, log out and log back in.
+
+The installer asks before doing anything, asks for your password to install packages, backs up
+your current files, downloads the WhiteSur theme, icons and cursors, and builds the improved dock.
+It replaces your top bar, dock, shortcuts, theme, wallpaper, notifications and some power and
+touchpad settings.
+
+Read [`install.sh`](install.sh) first if you want to see exactly what it runs.
+
+**Made and used on one laptop** (1920x1080, Linux Lite 8.2). The installer has been tested in a
+throwaway home folder, not yet on a fresh computer. Other versions or distributions may not work.
+
+## Uninstall
+
+```bash
+bash ~/.local/share/bobw/uninstall.sh
+```
+
+Then log out and back in. Your old settings return; installed packages and themes stay.
+
+## What each thing does
+
+All scripts are in `home/.local/bin/`.
+
+| Item | What it does |
+| --- | --- |
+| `control-center` | Control Center: Wi-Fi, Bluetooth, music, Focus (do not disturb), Dark Mode, screenshot, brightness, volume. Tiles can be rearranged. |
+| `cc-tray` | Wi-Fi and Bluetooth icons in the top bar that open Control Center. |
+| `theme-toggle` | Switches light and dark. |
+| `mac-notify` | macOS-style notification banners, including battery, charger, Wi-Fi and Bluetooth messages. |
+| `topbar-push` | Fades the hidden top bar in and moves maximized windows down to make room. |
+| `topbar-buttons-filter` | Hides the top-bar window buttons for apps that draw their own. |
+| `immersive-toggle` | Super+Ctrl+F hides a browser's toolbar, macOS full-screen style. |
+| `mac-gestures`, `win-key` | Three and four finger touchpad gestures, Task View, Alt+Tab and Windows-key snapping. Screens are in `home/.local/share/mac-gestures/`. |
+| `volume-hud` | Volume popup for the volume keys. |
+| `dock-preview-center` | Centres dock window previews over their icon. |
+| `dock-recents` | Supplies "recent items" for the dock's right-click menu. |
+| `lite-updates`, `lite-update-tray-autohide` | Gives the updates window the right dock icon; shows the update icon only when there are updates. |
+| `blueman-tray-blocker` | Stops a second Bluetooth icon appearing. |
+| `*-undo` | Each one reverses one feature. |
+
+Other settings:
+
+- `.config/gtk-3.0/`: dock and menu styling.
+- `.config/xfce4/`: top bar, dock, keyboard shortcuts, window manager and touchpad settings.
+- `.config/autostart/`: starts the helpers at login.
+- `.config/systemd/user/`: makes `mac-notify` the notification service.
+- `.config/pulse/default.pa`: Bluetooth earbuds switch to call mode when an app uses the microphone.
+- `.local/share/applications/`: launcher and icon changes (includes a crash fix for Anytype).
+- `etc/udev/rules.d/71-mac-gestures.rules`: lets gestures read the touchpad.
+
+## Notes
+
+- `@HOME@` in the files stands for your home folder; the installer fills it in.
+- VS Code menu in the top bar (optional): in its settings set `window.titleBarStyle` to `native`,
+  `window.menuStyle` to `native` and `window.menuBarVisibility` to `classic`.
+
+## Dock changes
+
+`docklike/macos-dock.patch` changes xfce4-docklike-plugin 0.5.1-2: bigger previews for small windows,
+recent items on right-click, and media buttons on previews. It is under the plugin's own licence
+(`docklike/COPYING`, authors in `docklike/AUTHORS`).
+
+The installer applies it to the sources kept in `docklike/` and builds the package on your computer.
+A newer package update will replace the patched plugin.
+
+## Credits
+
+- Theme, icons and cursors: [WhiteSur by vinceliuice](https://github.com/vinceliuice), downloaded at install.
+- Wallpaper: photo by Cassie Boca on [Unsplash](https://unsplash.com/photos/gFyy2Po7T-k), under the Unsplash License.
+- Dock: [xfce4-docklike-plugin](https://gitlab.xfce.org/panel-plugins/xfce4-docklike-plugin) and its authors.

@@ -1,0 +1,2 @@
+# Lets the logged-in user read the touchpad (only the touchpad) for gestures.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", TAG+="uaccess"

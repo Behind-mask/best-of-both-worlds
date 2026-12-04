@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Top bar push
+Comment=Move maximized windows down while the auto-hiding top bar is shown
+Exec=@HOME@/.local/bin/topbar-push
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

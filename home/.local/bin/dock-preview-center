@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# Keeps the dock's window-preview popup centered over the hovered dock icon.
+# The dock add-on (docklike) left-aligns multi-window popups; this re-centers them.
+import ctypes, ctypes.util, time
+X = ctypes.cdll.LoadLibrary('libX11.so.6')
+X.XOpenDisplay.restype = ctypes.c_void_p
+dpy = ctypes.c_void_p(X.XOpenDisplay(None))
+X.XDefaultRootWindow.restype = ctypes.c_ulong
+X.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+root = X.XDefaultRootWindow(dpy)
+
+# Ignore X errors (e.g. a popup closing while we look at it) instead of exiting.
+ERRH = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+_ignore = ERRH(lambda d, e: 0)
+X.XSetErrorHandler(_ignore)
+
+class Attr(ctypes.Structure):
+    _fields_ = [('x',ctypes.c_int),('y',ctypes.c_int),('width',ctypes.c_int),('height',ctypes.c_int),
+                ('border_width',ctypes.c_int),('depth',ctypes.c_int),('visual',ctypes.c_void_p),('root',ctypes.c_ulong),
+                ('c_class',ctypes.c_int),('bit_gravity',ctypes.c_int),('win_gravity',ctypes.c_int),('backing_store',ctypes.c_int),
+                ('backing_planes',ctypes.c_ulong),('backing_pixel',ctypes.c_ulong),('save_under',ctypes.c_int),
+                ('colormap',ctypes.c_ulong),('map_installed',ctypes.c_int),('map_state',ctypes.c_int),
+                ('all_event_masks',ctypes.c_long),('your_event_mask',ctypes.c_long),('do_not_propagate_mask',ctypes.c_long),
+                ('override_redirect',ctypes.c_int),('screen',ctypes.c_void_p)]
+class ClassHint(ctypes.Structure):
+    _fields_ = [('res_name',ctypes.c_char_p),('res_class',ctypes.c_char_p)]
+
+X.XQueryTree.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+                         ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)), ctypes.POINTER(ctypes.c_uint)]
+X.XGetWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(Attr)]
+X.XGetClassHint.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ClassHint)]
+X.XMoveWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int]
+X.XQueryPointer.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.POINTER(ctypes.c_ulong)]*2 + [ctypes.POINTER(ctypes.c_int)]*4 + [ctypes.POINTER(ctypes.c_uint)]
+X.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
+
+def pointer():
+    r=ctypes.c_ulong(); c=ctypes.c_ulong(); rx=ctypes.c_int(); ry=ctypes.c_int(); wx=ctypes.c_int(); wy=ctypes.c_int(); m=ctypes.c_uint()
+    X.XQueryPointer(dpy, root, ctypes.byref(r), ctypes.byref(c), ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(m))
+    return rx.value, ry.value
+
+screen_w = X.XDisplayWidth(dpy, 0)
+seen = {}   # popup window -> (width, anchor_x)
+
+def check(w):
+    a = Attr()
+    if not X.XGetWindowAttributes(dpy, w, ctypes.byref(a)): return
+    if not (a.override_redirect and a.map_state == 2 and a.width > 120 and a.height > 60): return
+    ch = ClassHint()
+    if not X.XGetClassHint(dpy, w, ctypes.byref(ch)): return
+    if (ch.res_name or b'') != b'wrapper-2.0': return
+    if a.y + a.height < 900: return        # only popups just above the bottom dock
+    prev = seen.get(w)
+    anchor = pointer()[0] if prev is None else prev[1]
+    if prev is None or prev[0] != a.width:
+        nx = max(4, min(screen_w - a.width - 4, anchor - a.width // 2))
+        if abs(nx - a.x) > 2:
+            X.XMoveWindow(dpy, w, nx, a.y)
+            X.XFlush(dpy)
+    seen[w] = (a.width, anchor)
+
+# Sleep until the X server reports a window being shown, resized or closed
+# (no polling, so no CPU use while idle).
+X.XSelectInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_long]
+X.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+X.XSelectInput(dpy, root, 1 << 19)        # SubstructureNotifyMask
+ev = (ctypes.c_long * 24)()
+MAP_NOTIFY, UNMAP_NOTIFY, DESTROY_NOTIFY, CONFIGURE_NOTIFY = 19, 18, 17, 22
+while True:
+    X.XNextEvent(dpy, ev)
+    etype = ctypes.c_int.from_buffer(ev).value
+    win = ev[5]
+    if etype in (MAP_NOTIFY, CONFIGURE_NOTIFY):
+        check(win)
+    elif etype in (UNMAP_NOTIFY, DESTROY_NOTIFY):
+        seen.pop(win, None)

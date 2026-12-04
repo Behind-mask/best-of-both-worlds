@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Volume popup
+Comment=macOS-style volume popup for the volume keys
+Exec=@HOME@/.local/bin/volume-hud
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

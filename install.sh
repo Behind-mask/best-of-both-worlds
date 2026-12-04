@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# Best of Both Worlds: a macOS look with Windows habits for Linux Lite (Xfce, X11).
+#   curl -fsSL https://raw.githubusercontent.com/Behind-mask/best-of-both-worlds/main/install.sh | bash
+# Your current settings are backed up first. Undo: bash ~/.local/share/bobw/uninstall.sh
+#
+# Options: --yes (don't ask)  --no-dock-patch (keep the stock dock plugin)
+
+REPO=Behind-mask/best-of-both-worlds
+GTK_SHA=d5782652d412137e26fb8ff55b55a5572e4c6995
+ICON_SHA=73d8040da51a9ed74e47c7366e7e9ff437601a5c
+CURSOR_SHA=e190baf618ed95ee217d2fd45589bd309b37672b
+
+STATE="$HOME/.local/share/bobw"
+HOOK_MARK='# best-of-both-worlds'
+SKIP_SYSTEM=${BOBW_SKIP_SYSTEM:-}      # for testing: no sudo, packages or live changes
+
+say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+warn() { printf '\033[33m !  %s\033[0m\n' "$*"; }
+die()  { printf '\033[31mStopped: %s\033[0m\n' "$*" >&2; exit 1; }
+
+ask() {
+  [ -n "$ASSUME_YES" ] && return 0
+  local a
+  { read -r -p "$1 [y/N] " a </dev/tty; } 2>/dev/null || die "no terminal to ask in; run again with --yes"
+  [[ $a == [yY]* ]]
+}
+
+check_system() {
+  [ "$(id -u)" -ne 0 ] || die "run this as your normal user, not with sudo"
+  [ -n "$SKIP_SYSTEM" ] && return 0
+  command -v apt-get >/dev/null || die "this needs an Ubuntu or Debian based system"
+  command -v xfce4-panel >/dev/null || die "this needs the Xfce desktop"
+  grep -qi 'linux lite' /etc/os-release 2>/dev/null ||
+    warn "This was made on Linux Lite 8.2. On other systems parts may not work."
+  [ "${XDG_SESSION_TYPE:-x11}" = x11 ] || warn "This needs an X11 session, not Wayland."
+}
+
+fetch_source() {
+  local here
+  here=$(dirname "${BASH_SOURCE[0]:-/nonexistent}")
+  if [ -n "${BASH_SOURCE[0]:-}" ] && [ -d "$here/home" ]; then
+    SRC=$(cd "$here" && pwd)
+  else
+    say "Downloading Best of Both Worlds"
+    curl -fsSL "https://github.com/$REPO/archive/refs/heads/main.tar.gz" -o "$WORK/repo.tar.gz" ||
+      die "download failed"
+    mkdir -p "$WORK/repo" && tar -xzf "$WORK/repo.tar.gz" -C "$WORK/repo" --strip-components=1
+    SRC="$WORK/repo"
+  fi
+}
+
+install_packages() {
+  say "Installing packages (your password may be asked)"
+  local pkgs=(xfce4-docklike-plugin xfce4-appmenu-plugin appmenu-gtk3-module appmenu-registrar
+    xfce4-windowck-plugin xfce4-clipman xfce4-datetime-plugin xfce4-power-manager-plugins
+    xfce4-screenshooter blueman network-manager-gnome python3-gi python3-gi-cairo python3-cairo
+    python3-pil gir1.2-gtk-3.0 gir1.2-wnck-3.0 gir1.2-nm-1.0 libinput10 acl x11-utils
+    pulseaudio-utils sound-theme-freedesktop curl)
+  [ -n "$(find /usr/lib -name libwhiskermenu.so -print -quit 2>/dev/null)" ] ||
+    pkgs+=(xfce4-whiskermenu-plugin)
+  sudo apt-get update || warn "could not refresh the package list"
+  sudo apt-get install -y "${pkgs[@]}" || die "package install failed; nothing of yours was changed"
+}
+
+# Downloads a theme at the exact version this desktop was built with.
+get_theme_source() {  # name sha
+  if [ -n "${BOBW_THEME_SRC:-}" ]; then cp -r "$BOBW_THEME_SRC/$1" "$WORK/$1"; return; fi
+  mkdir -p "$WORK/$1"
+  curl -fsSL "https://github.com/vinceliuice/$1/archive/$2.tar.gz" | tar -xz -C "$WORK/$1" --strip-components=1
+}
+
+install_themes() {
+  say "Installing the WhiteSur theme, icons and cursors (by vinceliuice)"
+  mkdir -p "$HOME/.themes" "$HOME/.icons"
+  if [ ! -d "$HOME/.themes/WhiteSur-Dark" ] || [ ! -d "$HOME/.themes/WhiteSur-Light" ]; then
+    if get_theme_source WhiteSur-gtk-theme $GTK_SHA; then
+      for v in Dark Light; do tar -xf "$WORK/WhiteSur-gtk-theme/release/WhiteSur-$v.tar.xz" -C "$HOME/.themes"; done
+    else warn "theme download failed"; fi
+  fi
+  if [ ! -d "$HOME/.icons/WhiteSur-dark" ]; then
+    if get_theme_source WhiteSur-icon-theme $ICON_SHA; then
+      (cd "$WORK/WhiteSur-icon-theme" && ./install.sh -d "$HOME/.icons" >"$WORK/icons.log" 2>&1) ||
+        warn "icon install failed"
+    else warn "icon download failed"; fi
+  fi
+  if [ ! -d "$HOME/.icons/WhiteSur-cursors" ]; then
+    if get_theme_source WhiteSur-cursors $CURSOR_SHA; then
+      cp -r "$WORK/WhiteSur-cursors/dist" "$HOME/.icons/WhiteSur-cursors"
+    else warn "cursor download failed"; fi
+  fi
+}
+
+# Builds the dock plugin with bigger previews, recent items and media buttons.
+build_dock() {  # prints nothing important; leaves the .deb in $WORK/dock
+  local d="$WORK/dock"
+  mkdir -p "$d" && tar -xf "$SRC/docklike/xfce4-docklike-plugin_0.5.1.orig.tar.xz" -C "$d" &&
+    cd "$d/xfce4-docklike-plugin-0.5.1" &&
+    tar -xf "$SRC/docklike/xfce4-docklike-plugin_0.5.1-2.debian.tar.xz" &&
+    patch -p1 <"$SRC/docklike/macos-dock.patch" &&
+    dpkg-buildpackage -b -uc -us >"$WORK/dock-build.log" 2>&1
+}
+
+install_dock() {
+  local have
+  have=$(dpkg-query -W -f='${Version}' xfce4-docklike-plugin 2>/dev/null)
+  case $have in
+    *+media1) return 0 ;;
+    0.[0-4].*|0.5.0*|0.5.1*) ;;
+    *) warn "dock plugin $have is newer than the patch; keeping the stock dock"; return 0 ;;
+  esac
+  say "Building the improved dock (takes a few minutes)"
+  if sudo apt-get install -y build-essential debhelper meson pkgconf intltool libxi-dev libx11-dev \
+       libice-dev libwnck-3-dev xfce4-dev-tools libxfce4ui-2-dev libxfce4panel-2.0-dev \
+       libxfce4windowing-0-dev && (build_dock) &&
+     sudo apt-get install -y --allow-downgrades "$WORK"/dock/xfce4-docklike-plugin_*+media1_*.deb; then
+    echo "$have" >"$STATE/dock-previous-version"
+  else
+    cp "$WORK/dock-build.log" "$STATE/" 2>/dev/null
+    warn "the dock build did not work; keeping the stock dock"
+  fi
+}
+
+# Remember what was there before, once, so uninstall can put it back.
+remember() {  # path relative to $HOME
+  grep -qxF -- "$1" "$STATE/files.list" 2>/dev/null && return 0
+  if [ -e "$HOME/$1" ] || [ -L "$HOME/$1" ]; then
+    mkdir -p "$STATE/backup/$(dirname "$1")" && cp -a "$HOME/$1" "$STATE/backup/$1" ||
+      die "could not back up $1"
+  fi
+  echo "$1" >>"$STATE/files.list"
+}
+
+put() {  # source destination
+  mkdir -p "$(dirname "$2")"
+  rm -f "$2"
+  cp "$1" "$2"
+  if grep -qI '@HOME@' "$2"; then sed -i "s|@HOME@|$HOME|g" "$2"; fi
+}
+
+install_files() {
+  say "Backing up your settings and copying the new ones"
+  mkdir -p "$STATE/pending"
+  local f rel
+  while IFS= read -r -d '' f; do
+    rel=${f#"$SRC/home/"}
+    # Skip app-specific files when the app isn't here.
+    case $rel in
+      */anytype*.desktop) [ -x /opt/Anytype/anytype ] || continue ;;
+      */lite-update-tray*) [ -x /usr/bin/lite-update-tray ] || continue ;;
+      */lite-updates*) [ -x /usr/bin/lite-updates ] || continue ;;
+      .config/pulse/*) [ -f /etc/pulse/default.pa ] || continue ;;
+    esac
+    remember "$rel"
+    case $rel in
+      # Xfce rewrites these while running, so they are swapped in at the next login.
+      .config/xfce4/*) put "$f" "$STATE/pending/$rel" ;;
+      *) put "$f" "$HOME/$rel" ;;
+    esac
+  done < <(find "$SRC/home" -type f -print0)
+
+  rel=.local/share/backgrounds/best-of-both-worlds.jpg
+  remember $rel
+  put "$SRC/wallpaper/cassie-boca-gFyy2Po7T-k-unsplash.jpg" "$HOME/$rel"
+  chmod +x "$HOME"/.local/bin/* "$HOME/.local/share/mac-gestures/setup.sh" 2>/dev/null
+}
+
+write_helpers() {
+  cp "$SRC/uninstall.sh" "$STATE/uninstall.sh"
+
+  # Runs at the next login, before Xfce starts.
+  cat >"$STATE/apply.sh" <<'EOF'
+#!/bin/sh
+S="$HOME/.local/share/bobw"
+[ -d "$S/pending" ] || exit 0
+[ -n "$BOBW_SKIP_SYSTEM" ] || pkill -u "$(id -u)" -x xfconfd 2>/dev/null
+cp -a "$S/pending/." "$HOME/" || exit 1
+if [ -f "$S/remove.list" ]; then
+  while IFS= read -r f; do rm -f "$HOME/$f"; done <"$S/remove.list"
+  rm -f "$S/remove.list"
+fi
+rm -rf "$S/pending"
+if [ -f "$S/uninstalling" ]; then
+  sed -i '/# best-of-both-worlds$/d' "$HOME/.xsessionrc"
+  rm -rf "$S"
+fi
+EOF
+
+  cat >"$STATE/firstlogin.sh" <<'EOF'
+#!/bin/sh
+S="$HOME/.local/share/bobw"
+sleep 8
+if [ -d "$S/pending" ]; then
+  # The login hook did not run: apply now and ask for one more log out.
+  xfce4-panel --quit; sh "$S/apply.sh"
+  notify-send "Best of Both Worlds" "Please log out and back in once more."
+fi
+i=org.gnome.desktop.interface
+gsettings set $i color-scheme prefer-dark
+gsettings set $i gtk-theme WhiteSur-Dark
+gsettings set $i icon-theme WhiteSur-dark
+gsettings set org.blueman.general plugin-list "['!StatusNotifierItem', '!StatusIcon', '!ConnectionNotifier']"
+for p in $(xfconf-query -c xfce4-desktop -l | grep '/last-image$'); do
+  xfconf-query -c xfce4-desktop -p "$p" -s "$HOME/.local/share/backgrounds/best-of-both-worlds.jpg"
+done
+systemctl --user daemon-reload
+systemctl --user restart xfce4-notifyd.service
+rm -f "$HOME/.config/autostart/bobw-firstlogin.desktop"
+EOF
+
+  mkdir -p "$HOME/.config/autostart"
+  printf '[Desktop Entry]\nType=Application\nName=Best of Both Worlds setup\nExec=sh "%s/firstlogin.sh"\n' \
+    "$STATE" >"$HOME/.config/autostart/bobw-firstlogin.desktop"
+
+  grep -qF "$HOOK_MARK" "$HOME/.xsessionrc" 2>/dev/null ||
+    printf 'sh "$HOME/.local/share/bobw/apply.sh" || true  %s\n' "$HOOK_MARK" >>"$HOME/.xsessionrc"
+  rm -f "$STATE/uninstalling" "$STATE/remove.list"
+}
+
+main() {
+  ASSUME_YES= DOCK=1
+  for a in "$@"; do
+    case $a in
+      --yes) ASSUME_YES=1 ;;
+      --no-dock-patch) DOCK= ;;
+      *) die "unknown option $a" ;;
+    esac
+  done
+  check_system
+  echo "Best of Both Worlds will change your top bar, dock, theme, shortcuts, wallpaper,"
+  echo "notifications and some power and touchpad settings. Your current files are backed up."
+  ask "Continue?" || die "cancelled"
+
+  WORK=$(mktemp -d) && trap 'rm -rf "$WORK"' EXIT
+  mkdir -p "$STATE"
+  fetch_source
+  if [ -z "$SKIP_SYSTEM" ]; then
+    install_packages
+    if [ ! -f "$STATE/gsettings.old" ]; then
+      for k in "org.gnome.desktop.interface color-scheme" "org.gnome.desktop.interface gtk-theme" \
+               "org.gnome.desktop.interface icon-theme" "org.blueman.general plugin-list"; do
+        v=$(gsettings get $k 2>/dev/null) && printf '%s %s\n' "$k" "$v"
+      done >"$STATE/gsettings.old"
+    fi
+  fi
+  install_themes
+  [ -n "$DOCK" ] && [ -z "$SKIP_SYSTEM" ] && install_dock
+  install_files
+  write_helpers
+  if [ -z "$SKIP_SYSTEM" ]; then
+    say "Allowing gestures to read the touchpad"
+    sudo sh "$HOME/.local/share/mac-gestures/setup.sh" || warn "gesture setup failed"
+  fi
+  say "Done. Save your work, then log out and log back in."
+  echo "To undo everything later:  bash ~/.local/share/bobw/uninstall.sh"
+}
+
+# Everything is inside functions, so a half-finished download runs nothing.
+[ -n "${BOBW_LIB:-}" ] || main "$@"

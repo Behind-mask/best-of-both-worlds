@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Windows-style touchpad gestures
+Exec=@HOME@/.local/bin/mac-gestures
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true

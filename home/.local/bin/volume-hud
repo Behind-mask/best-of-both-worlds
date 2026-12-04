@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+# macOS-style volume popup: a dark, rounded, see-through box with a speaker icon and
+# a segmented bar, shown in the lower middle of the screen for about 1.6 s.
+# Usage: volume-hud up | down | mute
+# Runs as one single-instance app, so quick key presses update the same box.
+import subprocess, sys
+import gi
+gi.require_version('Gtk', '3.0'); gi.require_version('Gdk', '3.0')
+from gi.repository import Gtk, Gdk, GLib, Gio
+
+APP_ID = 'local.bobw.VolumeHUD'
+SEGMENTS = 16
+STEP = 5          # percent per key press (same as macOS' 1/16 steps)
+HIDE_MS = 1600
+
+CSS = b"""
+window.hud { background: transparent; }
+.box { background-color: rgba(28,28,30,0.82); border-radius: 22px; padding: 18px 22px 16px 22px;
+       border: 1px solid rgba(255,255,255,0.08); color: #ffffff; }
+.seg { background-color: rgba(255,255,255,0.22); border-radius: 3px; min-height: 6px; min-width: 6px; }
+.seg.on { background-color: #ffffff; }
+.mute { color: rgba(255,255,255,0.6); }
+"""
+
+
+def pactl(*args):
+    return subprocess.run(['pactl', *args], capture_output=True, text=True).stdout
+
+
+def get_volume():
+    out = pactl('get-sink-volume', '@DEFAULT_SINK@')
+    vol = int(out.split('/')[1].strip().rstrip('%')) if '/' in out else 0
+    muted = 'yes' in pactl('get-sink-mute', '@DEFAULT_SINK@')
+    return vol, muted
+
+
+class HUD(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.win = None
+        self.timer = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        self.hold()                  # stay resident so the popup can be shown again quickly
+        prov = Gtk.CssProvider(); prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def do_command_line(self, cl):
+        self.activate()
+        args = cl.get_arguments()[1:]
+        action = args[0] if args else ''
+        if action == 'up':
+            pactl('set-sink-mute', '@DEFAULT_SINK@', '0')
+            pactl('set-sink-volume', '@DEFAULT_SINK@', f'+{STEP}%')
+        elif action == 'down':
+            pactl('set-sink-volume', '@DEFAULT_SINK@', f'-{STEP}%')
+        elif action == 'mute':
+            pactl('set-sink-mute', '@DEFAULT_SINK@', 'toggle')
+        else:
+            return 0                 # started without a key: stay quiet
+        self.show_level()
+        return 0
+
+    def activate(self):
+        if self.win is None:
+            self.win = Gtk.Window(type=Gtk.WindowType.POPUP)
+            self.win.get_style_context().add_class('hud')
+            screen = self.win.get_screen()
+            vis = screen.get_rgba_visual()
+            if vis:
+                self.win.set_visual(vis)
+            self.win.set_app_paintable(True)
+            self.win.set_keep_above(True)
+
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.get_style_context().add_class('box')
+            self.icon = Gtk.Image.new_from_icon_name('audio-volume-high-symbolic', Gtk.IconSize.DIALOG)
+            self.icon.set_pixel_size(40)
+            self.icon.set_halign(Gtk.Align.CENTER)
+            box.add(self.icon)
+            bars = Gtk.Box(spacing=3)
+            bars.set_halign(Gtk.Align.CENTER)
+            self.segs = []
+            for _ in range(SEGMENTS):
+                s = Gtk.Box(); s.get_style_context().add_class('seg')
+                s.set_size_request(8, 6)
+                bars.add(s); self.segs.append(s)
+            box.add(bars)
+            self.win.add(box)
+            self.win.show_all()
+        self.win.show_all()
+
+    def show_level(self):
+        vol, muted = get_volume()
+        on = 0 if muted else round(vol / 100 * SEGMENTS)
+        for i, s in enumerate(self.segs):
+            ctx = s.get_style_context()
+            (ctx.add_class if i < on else ctx.remove_class)('on')
+        name = 'audio-volume-muted-symbolic' if muted or vol == 0 else \
+               'audio-volume-high-symbolic' if vol > 66 else \
+               'audio-volume-medium-symbolic' if vol > 33 else 'audio-volume-low-symbolic'
+        self.icon.set_from_icon_name(name, Gtk.IconSize.DIALOG)
+        self.icon.set_pixel_size(40)
+        self.place()
+        if self.timer:
+            GLib.source_remove(self.timer)
+        self.timer = GLib.timeout_add(HIDE_MS, self.hide_hud)
+        return False
+
+    def place(self):
+        self.win.show_all()
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        g = mon.get_geometry()
+        w, h = self.win.get_size()
+        self.win.move(g.x + (g.width - w) // 2, g.y + g.height - h - int(g.height * 0.14))
+
+    def hide_hud(self):
+        self.timer = None
+        self.win.hide()
+        return False
+
+
+if __name__ == '__main__':
+    sys.exit(HUD().run(sys.argv))

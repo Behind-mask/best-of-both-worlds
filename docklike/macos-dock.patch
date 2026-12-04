@@ -1,0 +1,504 @@
+diff -ruN -x '*.bak*' -x '*.orig' a/debian/changelog b/debian/changelog
+--- a/debian/changelog	2026-12-04 22:43:30.280423639 +0530
++++ b/debian/changelog	2026-12-04 22:43:30.283536331 +0530
+@@ -1,3 +1,21 @@
++xfce4-docklike-plugin (0.5.1-2+media1) resolute; urgency=medium
++
++  * Previous / play-pause / next buttons on previews of windows playing media.
++
++ -- local build <local@localhost>  Fri, 04 Dec 2026 22:25:00 +0530
++
++xfce4-docklike-plugin (0.5.1-2+recents1) resolute; urgency=medium
++
++  * Right-click menu lists recent items (via ~/.local/bin/dock-recents) and open windows.
++
++ -- local build <local@localhost>  Fri, 04 Dec 2026 18:15:00 +0530
++
++xfce4-docklike-plugin (0.5.1-2+fillpreview1) resolute; urgency=medium
++
++  * Enlarge previews of small windows so they fill the dock card.
++
++ -- local build <local@localhost>  Fri, 04 Dec 2026 13:52:47 +0530
++
+ xfce4-docklike-plugin (0.5.1-2) unstable; urgency=medium
+ 
+   * Add d/docs file
+diff -ruN -x '*.bak*' -x '*.orig' a/src/Group.cpp b/src/Group.cpp
+--- a/src/Group.cpp	2026-12-04 22:43:30.264734593 +0530
++++ b/src/Group.cpp	2026-12-04 22:43:30.269681765 +0530
+@@ -851,11 +851,108 @@
+ 	mTopWindowIndex = mWindows.getIndex(groupWindow);
+ }
+ 
++// Right-click menu extras: recently used items of the app, and its open windows.
++static GtkWidget* iconMenuItem(const gchar* iconName, const gchar* text)
++{
++	GtkWidget* item = gtk_menu_item_new();
++	GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
++	GtkWidget* icon = gtk_image_new_from_icon_name(iconName, GTK_ICON_SIZE_MENU);
++	gtk_image_set_pixel_size(GTK_IMAGE(icon), 16);
++	GtkWidget* label = gtk_label_new(text);
++	gtk_label_set_xalign(GTK_LABEL(label), 0);
++	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
++	gtk_label_set_max_width_chars(GTK_LABEL(label), 55);
++	gtk_box_pack_start(GTK_BOX(box), icon, FALSE, FALSE, 0);
++	gtk_box_pack_start(GTK_BOX(box), label, TRUE, TRUE, 0);
++	gtk_container_add(GTK_CONTAINER(item), box);
++	return item;
++}
++
++// ~/.local/bin/dock-recents prints "label<TAB>icon<TAB>command" lines; without it nothing is added.
++static void addRecentItems(GtkWidget* menu, GDesktopAppInfo* info)
++{
++	const char* desktopFile = g_desktop_app_info_get_filename(info);
++	gchar* script = g_build_filename(g_get_home_dir(), ".local", "bin", "dock-recents", NULL);
++
++	if (desktopFile != nullptr && g_file_test(script, G_FILE_TEST_IS_EXECUTABLE))
++	{
++		gchar* argv[] = {script, (gchar*)desktopFile, NULL};
++		gchar* output = nullptr;
++
++		if (g_spawn_sync(NULL, argv, NULL, G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &output, NULL, NULL, NULL)
++			&& output != nullptr)
++		{
++			gchar** lines = g_strsplit(output, "\n", -1);
++			bool any = false;
++
++			for (int i = 0; lines[i] != nullptr; i++)
++			{
++				gchar** field = g_strsplit(lines[i], "\t", 3);
++				if (g_strv_length(field) == 3 && g_utf8_validate(field[0], -1, NULL))
++				{
++					GtkWidget* item = iconMenuItem(field[1], field[0]);
++					g_object_set_data_full(G_OBJECT(item), "command", g_strdup(field[2]), g_free);
++					g_signal_connect(G_OBJECT(item), "activate",
++						G_CALLBACK(+[](GtkMenuItem* _item, gpointer) {
++							g_spawn_command_line_async((const gchar*)g_object_get_data(G_OBJECT(_item), "command"), NULL);
++						}),
++						NULL);
++					gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++					any = true;
++				}
++				g_strfreev(field);
++			}
++
++			if (any)
++				gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
++			g_strfreev(lines);
++		}
++		g_free(output);
++	}
++	g_free(script);
++}
++
++void Group::addWindowItems(GtkWidget* menu)
++{
++	bool any = false;
++
++	for (uint i = 0; i < mWindows.size(); i++)
++	{
++		GroupWindow* window = mWindows.get(i);
++		const gchar* title = xfw_window_get_name(window->mXfwWindow);
++		bool active = window->getState(XFW_WINDOW_STATE_ACTIVE);
++		GtkWidget* item = iconMenuItem(active ? "object-select-symbolic" : "window-new-symbolic", title ? title : "");
++
++		g_object_set_data(G_OBJECT(item), "window", window);
++		g_signal_connect(G_OBJECT(item), "activate",
++			G_CALLBACK(+[](GtkMenuItem* _item, Group* group) {
++				gpointer wanted = g_object_get_data(G_OBJECT(_item), "window");
++				// the window may have closed while the menu was open
++				for (uint j = 0; j < group->mWindows.size(); j++)
++					if (group->mWindows.get(j) == wanted)
++					{
++						group->mWindows.get(j)->activate(gtk_get_current_event_time());
++						break;
++					}
++			}),
++			this);
++		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++		any = true;
++	}
++
++	if (any)
++		gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
++}
++
+ GtkWidget* Group::buildContextMenu()
+ {
+ 	GtkWidget* menu = gtk_menu_new();
+ 
+ 	if (mAppInfo->mGAppInfo != nullptr)
++		addRecentItems(menu, mAppInfo->mGAppInfo.get());
++	addWindowItems(menu);
++
++	if (mAppInfo->mGAppInfo != nullptr)
+ 	{
+ 		GtkWidget* item = gtk_check_menu_item_new_with_label(mPinned ? _("Pinned to Dock") : _("Pin to Dock"));
+ 		gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), mPinned);
+diff -ruN -x '*.bak*' -x '*.orig' a/src/Group.hpp b/src/Group.hpp
+--- a/src/Group.hpp	2026-12-04 22:43:30.264786268 +0530
++++ b/src/Group.hpp	2026-12-04 22:43:30.269843182 +0530
+@@ -81,6 +81,7 @@
+ 	void onWindowActivate(GroupWindow* groupWindow);
+ 	void onWindowUnactivate();
+ 	GtkWidget* buildContextMenu();
++	void addWindowItems(GtkWidget* menu);
+ 	void onButtonPress(GdkEventButton* event);
+ 	void onButtonRelease(GdkEventButton* event);
+ 	void onMouseEnter();
+diff -ruN -x '*.bak*' -x '*.orig' a/src/GroupMenuItem.cpp b/src/GroupMenuItem.cpp
+--- a/src/GroupMenuItem.cpp	2026-12-04 22:43:30.264932759 +0530
++++ b/src/GroupMenuItem.cpp	2026-12-04 22:43:30.273194851 +0530
+@@ -22,6 +22,7 @@
+ #endif
+ 
+ #include "GroupMenuItem.hpp"
++#include "MediaBar.hpp"
+ 
+ static GtkTargetEntry entries[1] = {{(gchar*)"any", 0, 0}};
+ 
+@@ -63,7 +64,13 @@
+ 
+ 	mPreview = GTK_IMAGE(gtk_image_new());
+ 	Help::Gtk::cssClassAdd(GTK_WIDGET(mPreview), "preview");
+-	gtk_grid_attach(mGrid, GTK_WIDGET(mPreview), 0, 1, 3, 1);
++	// the media buttons float on the picture, so the card keeps its size
++	mPreviewArea = gtk_overlay_new();
++	gtk_container_add(GTK_CONTAINER(mPreviewArea), GTK_WIDGET(mPreview));
++	mMediaBar = MediaBar::create();
++	gtk_overlay_add_overlay(GTK_OVERLAY(mPreviewArea), mMediaBar);
++	gtk_widget_show(mPreviewArea);
++	gtk_grid_attach(mGrid, mPreviewArea, 0, 1, 3, 1);
+ 	gtk_widget_set_visible(GTK_WIDGET(mPreview), Settings::showPreviews);
+ 
+ 	if (Xfw::getActiveWindow() == mGroupWindow->mXfwWindow)
+@@ -171,8 +178,38 @@
+ 	}
+ }
+ 
++static MediaBar::Window describe(XfwWindow* window)
++{
++	MediaBar::Window info = {0, "", false};
++	const char* name = xfw_window_get_name(window);
++	if (name)
++		info.title = name;
++	XfwApplication* app = xfw_window_get_application(window);
++	XfwApplicationInstance* instance = app ? xfw_application_get_instance(app, window) : nullptr;
++	if (instance)
++		info.pid = xfw_application_instance_get_pid(instance);
++	const gchar* const* ids = xfw_window_get_class_ids(window);
++	for (int i = 0; ids && ids[i]; ++i)
++		if (g_str_has_prefix(ids[i], "crx_"))
++			info.webApp = true;
++	return info;
++}
++
++void GroupMenuItem::updateMedia()
++{
++	std::vector<MediaBar::Window> others;
++	for (GList* l = xfw_screen_get_windows(Xfw::mXfwScreen); l != nullptr; l = l->next)
++		if (XFW_WINDOW(l->data) != mGroupWindow->mXfwWindow)
++			others.push_back(describe(XFW_WINDOW(l->data)));
++	const bool shown = MediaBar::update(mMediaBar, describe(mGroupWindow->mXfwWindow), others);
++	// room for the buttons even when there is no picture yet (minimized window)
++	gtk_widget_set_size_request(mPreviewArea, -1, shown ? 42 : -1);
++}
++
+ void GroupMenuItem::updatePreview()
+ {
++	updateMedia();
++
+ 	if (mGroupWindow->getState(XFW_WINDOW_STATE_MINIMIZED))
+ 		return; // minimized windows never need a new thumbnail
+ 
+@@ -205,6 +242,22 @@
+ 
+ 			if (pixbuf != nullptr)
+ 			{
++				// Small windows (dialogs, settings) would leave wide empty bands in the card:
++				// enlarge them to the width a full-screen window's picture gets, but never
++				// make them taller than 1.5x a full-screen picture.
++				GdkRectangle screen;
++				gdk_monitor_get_geometry(gdk_display_get_monitor_at_window(display, window), &screen);
++				const int win_w = gdk_window_get_width(window), win_h = gdk_window_get_height(window);
++				if (win_w > 0 && win_h > 0 && win_w < screen.width)
++				{
++					double fill = scale * screen.width / win_w;
++					const double tallest = 1.5 * scale * screen.height / win_h;
++					if (fill > tallest)
++						fill = tallest;
++					if (fill > scale)
++						scale = fill;
++				}
++
+ 				gint scale_factor = gtk_widget_get_scale_factor(GTK_WIDGET(mPreview));
+ 				scale *= scale_factor;
+ 				thumbnail = gdk_pixbuf_scale_simple(pixbuf,
+diff -ruN -x '*.bak*' -x '*.orig' a/src/GroupMenuItem.hpp b/src/GroupMenuItem.hpp
+--- a/src/GroupMenuItem.hpp	2026-12-04 22:43:30.264979937 +0530
++++ b/src/GroupMenuItem.hpp	2026-12-04 22:43:30.270056637 +0530
+@@ -38,6 +38,7 @@
+ 	void updateLabel();
+ 	void updateIcon();
+ 	void updatePreview();
++	void updateMedia();
+ 
+ 	GroupWindow* mGroupWindow;
+ 
+@@ -47,6 +48,8 @@
+ 	GtkLabel* mLabel;
+ 	GtkButton* mCloseButton;
+ 	GtkImage* mPreview;
++	GtkWidget* mPreviewArea;
++	GtkWidget* mMediaBar;
+ 
+ 	Help::Gtk::Timeout mPreviewTimeout;
+ };
+diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.cpp b/src/MediaBar.cpp
+--- a/src/MediaBar.cpp	1970-01-01 05:30:00.000000000 +0530
++++ b/src/MediaBar.cpp	2026-12-04 22:43:30.273296214 +0530
+@@ -0,0 +1,203 @@
++/* See MediaBar.hpp */
++#include "MediaBar.hpp"
++
++#include <gio/gio.h>
++
++#include <cstring>
++
++namespace
++{
++	const char* MPRIS_NAME = "org.mpris.MediaPlayer2.";
++	const char* MPRIS_PLAYER = "org.mpris.MediaPlayer2.Player";
++	const char* MPRIS_PATH = "/org/mpris/MediaPlayer2";
++	const int MPRIS_TIMEOUT_MS = 200; // never hold the dock up for a busy player
++
++	struct State
++	{
++		std::string player;
++		bool playing = false;
++		GtkWidget* prev;
++		GtkWidget* play;
++		GtkWidget* next;
++	};
++
++	State* stateOf(GtkWidget* bar) { return static_cast<State*>(g_object_get_data(G_OBJECT(bar), "media-state")); }
++
++	GDBusConnection* bus()
++	{
++		static GDBusConnection* connection = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
++		return connection;
++	}
++
++	GVariant* call(const char* dest, const char* path, const char* iface, const char* method, GVariant* args)
++	{
++		return g_dbus_connection_call_sync(bus(), dest, path, iface, method, args, nullptr,
++			G_DBUS_CALL_FLAGS_NO_AUTO_START, MPRIS_TIMEOUT_MS, nullptr, nullptr);
++	}
++
++	GVariant* allProperties(const std::string& name)
++	{
++		GVariant* reply = call(name.c_str(), MPRIS_PATH, "org.freedesktop.DBus.Properties", "GetAll", g_variant_new("(s)", MPRIS_PLAYER));
++		if (!reply)
++			return nullptr;
++		GVariant* props = g_variant_get_child_value(reply, 0);
++		g_variant_unref(reply);
++		return props;
++	}
++
++	int pidOf(const std::string& name)
++	{
++		GVariant* reply = call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
++			"GetConnectionUnixProcessID", g_variant_new("(s)", name.c_str()));
++		if (!reply)
++			return -1;
++		guint32 pid = 0;
++		g_variant_get(reply, "(u)", &pid);
++		g_variant_unref(reply);
++		return pid;
++	}
++
++	std::vector<std::string> players()
++	{
++		std::vector<std::string> found;
++		GVariant* reply = call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", nullptr);
++		if (!reply)
++			return found;
++		GVariantIter* iter;
++		const char* name;
++		g_variant_get(reply, "(as)", &iter);
++		while (g_variant_iter_loop(iter, "&s", &name))
++			if (g_str_has_prefix(name, MPRIS_NAME))
++				found.push_back(name);
++		g_variant_iter_free(iter);
++		g_variant_unref(reply);
++		return found;
++	}
++
++	std::string trackTitle(GVariant* props)
++	{
++		std::string title;
++		GVariant* metadata = g_variant_lookup_value(props, "Metadata", G_VARIANT_TYPE_VARDICT);
++		if (metadata)
++		{
++			const char* value = nullptr;
++			if (g_variant_lookup(metadata, "xesam:title", "&s", &value))
++				title = value;
++			g_variant_unref(metadata);
++		}
++		return title;
++	}
++
++	// Which of an application's windows is the media in? The one naming the track;
++	// if none does (a background tab), every ordinary window of that application.
++	bool belongsTo(const std::string& track, const MediaBar::Window& window, const std::vector<MediaBar::Window>& others)
++	{
++		if (track.size() >= 3)
++		{
++			if (window.title.find(track) != std::string::npos)
++				return true;
++			for (const MediaBar::Window& other : others)
++				if (other.pid == window.pid && other.title.find(track) != std::string::npos)
++					return false;
++		}
++		return !window.webApp;
++	}
++
++	void setPlayIcon(State* state)
++	{
++		GtkWidget* image = gtk_button_get_image(GTK_BUTTON(state->play));
++		gtk_image_set_from_icon_name(GTK_IMAGE(image),
++			state->playing ? "media-playback-pause-symbolic" : "media-playback-start-symbolic", GTK_ICON_SIZE_MENU);
++	}
++
++	void send(GtkWidget* button, GtkWidget* bar)
++	{
++		State* state = stateOf(bar);
++		const char* method = static_cast<const char*>(g_object_get_data(G_OBJECT(button), "media-method"));
++		g_dbus_connection_call(bus(), state->player.c_str(), MPRIS_PATH, MPRIS_PLAYER, method, nullptr, nullptr,
++			G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, nullptr, nullptr, nullptr);
++		if (button == state->play)
++		{
++			state->playing = !state->playing; // show it at once; the next refresh confirms
++			setPlayIcon(state);
++		}
++	}
++
++	GtkWidget* button(GtkWidget* box, GtkWidget* bar, const char* icon, const char* method, const char* tip)
++	{
++		GtkWidget* b = gtk_button_new();
++		gtk_button_set_image(GTK_BUTTON(b), gtk_image_new_from_icon_name(icon, GTK_ICON_SIZE_MENU));
++		gtk_button_set_relief(GTK_BUTTON(b), GTK_RELIEF_NONE);
++		gtk_widget_set_can_focus(b, FALSE);
++		gtk_widget_set_tooltip_text(b, tip);
++		g_object_set_data(G_OBJECT(b), "media-method", const_cast<char*>(method));
++		g_signal_connect(b, "clicked", G_CALLBACK(send), bar);
++		gtk_box_pack_start(GTK_BOX(box), b, FALSE, FALSE, 0);
++		return b;
++	}
++} // namespace
++
++GtkWidget* MediaBar::create()
++{
++	GtkWidget* bar = gtk_event_box_new();
++	gtk_event_box_set_visible_window(GTK_EVENT_BOX(bar), FALSE);
++	gtk_widget_set_halign(bar, GTK_ALIGN_CENTER);
++	gtk_widget_set_valign(bar, GTK_ALIGN_END);
++	gtk_widget_set_margin_bottom(bar, 6);
++
++	GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
++	gtk_style_context_add_class(gtk_widget_get_style_context(box), "media-bar");
++	gtk_container_add(GTK_CONTAINER(bar), box);
++
++	State* state = new State();
++	g_object_set_data_full(G_OBJECT(bar), "media-state", state,
++		+[](gpointer data) { delete static_cast<State*>(data); });
++	state->prev = button(box, bar, "media-skip-backward-symbolic", "Previous", "Previous");
++	state->play = button(box, bar, "media-playback-start-symbolic", "PlayPause", "Play / Pause");
++	state->next = button(box, bar, "media-skip-forward-symbolic", "Next", "Next");
++
++	// a click that just misses a button must not switch to the window
++	g_signal_connect(bar, "button-press-event", G_CALLBACK(+[](GtkWidget*, GdkEvent*, gpointer) -> gboolean { return TRUE; }), nullptr);
++
++	gtk_widget_show_all(box);
++	gtk_widget_set_no_show_all(bar, TRUE);
++	return bar;
++}
++
++bool MediaBar::update(GtkWidget* bar, const Window& window, const std::vector<Window>& others)
++{
++	State* state = stateOf(bar);
++	if (bus() && window.pid > 0)
++		for (const std::string& name : players())
++		{
++			if (pidOf(name) != window.pid)
++				continue;
++			GVariant* props = allProperties(name);
++			if (!props)
++			{
++				if (name == state->player && gtk_widget_get_visible(bar))
++					return true; // busy: keep what is on screen
++				continue;
++			}
++			if (!belongsTo(trackTitle(props), window, others))
++			{
++				g_variant_unref(props);
++				continue;
++			}
++			const char* status = "";
++			gboolean canPrev = TRUE, canNext = TRUE;
++			g_variant_lookup(props, "PlaybackStatus", "&s", &status);
++			g_variant_lookup(props, "CanGoPrevious", "b", &canPrev);
++			g_variant_lookup(props, "CanGoNext", "b", &canNext);
++			state->player = name;
++			state->playing = std::strcmp(status, "Playing") == 0;
++			setPlayIcon(state);
++			gtk_widget_set_sensitive(state->prev, canPrev);
++			gtk_widget_set_sensitive(state->next, canNext);
++			g_variant_unref(props);
++			gtk_widget_show(bar);
++			return true;
++		}
++	gtk_widget_hide(bar);
++	return false;
++}
+diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.hpp b/src/MediaBar.hpp
+--- a/src/MediaBar.hpp	1970-01-01 05:30:00.000000000 +0530
++++ b/src/MediaBar.hpp	2026-12-04 22:43:30.273469106 +0530
+@@ -0,0 +1,25 @@
++/* Small previous / play-pause / next pill drawn over a window preview, for windows
++ * whose application is playing media (MPRIS). Local addition. */
++#ifndef MEDIA_BAR_HPP
++#define MEDIA_BAR_HPP
++
++#include <gtk/gtk.h>
++
++#include <string>
++#include <vector>
++
++namespace MediaBar
++{
++	struct Window
++	{
++		int pid;
++		std::string title;
++		bool webApp; // installed web app sharing the browser's process
++	};
++
++	GtkWidget* create();
++	// shows or hides the pill for `window`; `others` are the rest of the open windows
++	bool update(GtkWidget* bar, const Window& window, const std::vector<Window>& others);
++} // namespace MediaBar
++
++#endif // MEDIA_BAR_HPP
+diff -ruN -x '*.bak*' -x '*.orig' a/src/meson.build b/src/meson.build
+--- a/src/meson.build	2026-12-04 22:43:30.265975807 +0530
++++ b/src/meson.build	2026-12-04 22:43:30.273050921 +0530
+@@ -13,6 +13,8 @@
+   'GroupWindow.hpp',
+   'Helpers.cpp',
+   'Helpers.hpp',
++  'MediaBar.cpp',
++  'MediaBar.hpp',
+   'Plugin.cpp',
+   'Plugin.hpp',
+   'register.c',

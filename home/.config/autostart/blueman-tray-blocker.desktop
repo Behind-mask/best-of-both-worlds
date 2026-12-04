@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Hide Blueman tray icon
+Comment=Our own Bluetooth icon (cc-tray) replaces Blueman's tray icon
+Exec=@HOME@/.local/bin/blueman-tray-blocker
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Dock preview centering
+Exec=@HOME@/.local/bin/dock-preview-center
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

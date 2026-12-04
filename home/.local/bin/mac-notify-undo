@@ -1,0 +1,10 @@
+#!/bin/sh
+# Put the stock Xfce notifications back.
+rm -f ~/.config/autostart/mac-notify.desktop ~/.config/systemd/user/xfce4-notifyd.service.d/mac-notify.conf
+rmdir ~/.config/systemd/user/xfce4-notifyd.service.d 2>/dev/null
+systemctl --user daemon-reload
+# stops the new banners; the old service starts again with the next notification
+systemctl --user stop xfce4-notifyd.service
+gsettings set org.blueman.general plugin-list "['!StatusNotifierItem', '!StatusIcon']"
+xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/general-notification -s true
+echo "Done. The old Xfce notifications are back."

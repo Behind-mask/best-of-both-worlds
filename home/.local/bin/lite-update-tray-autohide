@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+# Runs Linux Lite's own update tray, but hides its icon while there are
+# no updates and shows it only when updates are available.
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("lite_update_tray", "/usr/bin/lite-update-tray")
+spec = importlib.util.spec_from_loader("lite_update_tray", loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+
+Status = m.AyatanaAppIndicator3.IndicatorStatus
+T = m.LiteUpdateTray
+_init, _idle, _upd = T.__init__, T._set_idle, T._set_updates
+
+def __init__(self, *a, **k):
+    _init(self, *a, **k)
+    if not self.install_item.get_sensitive():
+        self.indicator.set_status(Status.PASSIVE)
+
+def _set_idle(self, *a, **k):
+    _idle(self, *a, **k)
+    self.indicator.set_status(Status.PASSIVE)
+
+def _set_updates(self, *a, **k):
+    _upd(self, *a, **k)
+    self.indicator.set_status(Status.ACTIVE)
+
+T.__init__, T._set_idle, T._set_updates = __init__, _set_idle, _set_updates
+m.main()

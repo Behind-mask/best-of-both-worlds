@@ -1,0 +1,80 @@
+/* Remove dotted lines from GTK+ 3 applications */
+scrolledwindow undershoot.top, scrolledwindow undershoot.right, scrolledwindow undershoot.bottom, scrolledwindow undershoot.left { background-image: none; }
+
+
+
+/* === macOS-style desktop tweaks (added by Claude) === */
+@import url("dock-colors.css");
+
+/* Dock: glassy rounded shelf */
+#docklike-23 > box,
+#docklike-23 > grid,
+plug.docklike-shelf {
+  background-color: @dock_bg;
+  border: 1px solid @dock_border;
+  border-radius: 18px;
+  padding: 0 8px;
+}
+#docklike-23 button {
+  background: transparent; border: none; box-shadow: none;
+  border-radius: 12px;
+  transition: background-color 200ms ease-out;
+}
+#docklike-23 button:hover { background-color: @dock_hover; }
+#docklike-23 button image {
+  -gtk-icon-transform: scale(0.82);
+  transition: -gtk-icon-transform 220ms cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+#docklike-23 button:hover image { -gtk-icon-transform: scale(1.0) translateY(-3px); }
+#docklike-23 button:active image { -gtk-icon-transform: scale(0.75); transition: -gtk-icon-transform 90ms ease-in; }
+
+/* Window title list that pops up above dock icons */
+.xfce-docklike-window,
+.xfce-docklike-window .menu {
+  background-color: @list_bg;
+  border-radius: 14px;
+  border: none;
+}
+.xfce-docklike-window { padding: 6px; border: 1px solid @dock_border; }
+.xfce-docklike-window .menu_item {
+  border-radius: 9px; padding: 6px 10px; margin: 1px 0;
+  color: @list_fg;
+  transition: background-color 150ms ease-out;
+}
+.xfce-docklike-window .menu_item label { color: @list_fg; }
+.xfce-docklike-window .hover_menu_item { background-color: alpha(@list_fg, 0.08); }
+.xfce-docklike-window .hover_menu_item label { color: @list_fg; }
+.xfce-docklike-window .menu_item button { border-radius: 50%; min-width: 18px; min-height: 18px; padding: 0; background: transparent; border: none; box-shadow: none; }
+
+/* Window preview cards */
+.xfce-docklike-window .menu_item { padding: 6px; margin: 2px; border-radius: 12px; }
+.xfce-docklike-window .menu_item .preview { margin: 6px 0 0 0; border-radius: 8px; border: none; }
+.xfce-docklike-window .hover_menu_item { background-color: alpha(@list_fg, 0.08); }
+.xfce-docklike-window .menu_item label { font-size: 10.5pt; font-weight: 500; }
+
+/* App menu: rounded, soft look */
+#whiskermenu-window { border-radius: 14px; padding: 10px; }
+#whiskermenu-window entry { border-radius: 10px; min-height: 34px; padding: 0 12px; }
+#whiskermenu-window button { border-radius: 10px; transition: all 180ms ease-out; }
+#whiskermenu-window iconview { background: transparent; }
+#whiskermenu-window iconview:selected, #whiskermenu-window iconview:hover { border-radius: 10px; }
+/* Top bar: even breathing room between icons (tray uses square-icons=true) */
+#power-manager-plugin-5 button { margin: 0 4px 0 8px; }
+#launcher-25 button { margin: 0 6px; }
+#datetime-7 > button { margin: 0 8px 0 5px; }
+#power-manager-plugin-5 label { margin-left: 4px; }
+/* === end macOS-style tweaks === */
+/* === global menu (top bar) === */
+#appmenu-30 menubar label, #appmenu-30 menu label { font-weight: 400; }
+/* GTK counts these items from the right, so the app name is the second from that end */
+#appmenu-30 menubar > menuitem:nth-last-child(2) label { font-weight: 700; }
+#appmenu-30 menubar > menuitem:nth-last-child(2) menu label { font-weight: 400; }
+#appmenu-30 menubar > menuitem { padding-left: 10px; padding-right: 10px; }
+/* === end global menu === */
+
+/* Media buttons on dock window previews */
+.xfce-docklike-window .menu_item .media-bar { background-color: rgba(24,24,28,0.72); border: 1px solid rgba(255,255,255,0.14); border-radius: 999px; padding: 3px 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.35); }
+.xfce-docklike-window .menu_item .media-bar button { min-width: 30px; min-height: 30px; padding: 0; margin: 0; border: none; border-radius: 999px; background: transparent; box-shadow: none; color: #ffffff; }
+.xfce-docklike-window .menu_item .media-bar button:hover { background: rgba(255,255,255,0.20); }
+.xfce-docklike-window .menu_item .media-bar button image { color: #ffffff; }
+.xfce-docklike-window .menu_item .media-bar button:disabled image { color: rgba(255,255,255,0.35); }

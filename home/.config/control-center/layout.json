@@ -1,0 +1,59 @@
+{
+ "version": 1,
+ "items": [
+  {
+   "id": "media",
+   "w": 4,
+   "h": 4,
+   "hidden": false
+  },
+  {
+   "id": "wifi",
+   "w": 2,
+   "h": 1,
+   "hidden": false
+  },
+  {
+   "id": "bt",
+   "w": 2,
+   "h": 1,
+   "hidden": false
+  },
+  {
+   "id": "focus",
+   "w": 2,
+   "h": 1,
+   "hidden": false
+  },
+  {
+   "id": "dark",
+   "w": 2,
+   "h": 1,
+   "hidden": false
+  },
+  {
+   "id": "sound",
+   "w": 2,
+   "h": 1,
+   "hidden": false
+  },
+  {
+   "id": "shot",
+   "w": 2,
+   "h": 1,
+   "hidden": false
+  },
+  {
+   "id": "display",
+   "w": 4,
+   "h": 1,
+   "hidden": false
+  },
+  {
+   "id": "volume",
+   "w": 4,
+   "h": 1,
+   "hidden": false
+  }
+ ]
+}

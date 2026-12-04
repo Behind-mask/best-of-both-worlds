@@ -1,0 +1,8 @@
+#!/bin/sh
+# Give Alt+Tab back to the standard Xfce switcher.
+c=xfce4-keyboard-shortcuts
+xfconf-query -c $c -p "/commands/custom/<Alt>Tab" -r
+xfconf-query -c $c -p "/commands/custom/<Alt><Shift>Tab" -r
+xfconf-query -c $c -p "/xfwm4/custom/<Alt>Tab" -n -t string -s cycle_windows_key
+xfconf-query -c $c -p "/xfwm4/custom/<Alt><Shift>Tab" -n -t string -s cycle_reverse_windows_key
+echo "Standard Alt+Tab is back."

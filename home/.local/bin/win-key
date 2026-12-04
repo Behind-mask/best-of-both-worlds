@@ -1,0 +1,4 @@
+#!/bin/sh
+# Called by the Windows-key + arrow shortcuts; see ~/.local/share/mac-gestures/snap.py
+pipe="${XDG_RUNTIME_DIR:-/tmp}/win-snap.fifo"
+[ -p "$pipe" ] && timeout 1 sh -c 'echo "$1" > "$2"' - "$1" "$pipe"

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Top bar: no double window buttons
+Exec=sh -c 'exec "$HOME/.local/bin/topbar-buttons-filter"'
+OnlyShowIn=XFCE;

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Control Center
+Comment=Wi-Fi, Bluetooth, sound, display and more
+Exec=@HOME@/.local/bin/control-center
+Icon=control-center-symbolic
+Categories=Settings;

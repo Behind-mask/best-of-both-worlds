@@ -1,0 +1,10 @@
+#!/bin/bash
+# Remove the top-bar global menu; apps get their own menu bars back.
+# Packages stay installed. Save your work and log out/in afterwards.
+ids=$(xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids | grep -E '^[0-9]+$' | grep -vx 30)
+args=(); for i in $ids; do args+=(-t int -s "$i"); done
+[ ${#args[@]} -gt 0 ] && xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids -a "${args[@]}"
+xfconf-query -c xfce4-panel -p /plugins/plugin-30 -r -R
+for p in ShellShowsMenubar ShellShowsAppmenu Modules; do xfconf-query -c xsettings -p /Gtk/$p -r; done
+sed -i '\|^/\* === global menu (top bar) === \*/$|,\|^/\* === end global menu === \*/$|d' ~/.config/gtk-3.0/gtk.css
+xfce4-panel -r

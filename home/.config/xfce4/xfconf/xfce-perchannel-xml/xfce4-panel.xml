@@ -1,0 +1,250 @@
+<?xml version="1.1" encoding="UTF-8"?>
+
+<channel name="xfce4-panel" version="1.0">
+  <property name="configver" type="int" value="2"/>
+  <property name="panels" type="array">
+    <value type="int" value="1"/>
+    <value type="int" value="2"/>
+    <property name="panel-1" type="empty">
+      <property name="position" type="string" value="p=6;x=0;y=0"/>
+      <property name="length" type="double" value="100"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="icon-size" type="uint" value="18"/>
+      <property name="size" type="uint" value="30"/>
+      <property name="plugin-ids" type="array">
+        <value type="int" value="10"/>
+        <value type="int" value="30"/>
+        <value type="int" value="20"/>
+        <value type="int" value="15"/>
+        <value type="int" value="5"/>
+        <value type="int" value="25"/>
+        <value type="int" value="7"/>
+        <value type="int" value="12"/>
+        <value type="int" value="32"/>
+      </property>
+      <property name="enable-struts" type="bool" value="true"/>
+      <property name="mode" type="uint" value="0"/>
+      <property name="nrows" type="uint" value="1"/>
+      <property name="autohide-behavior" type="uint" value="2"/>
+      <property name="background-style" type="uint" value="1"/>
+      <property name="background-rgba" type="array">
+        <value type="double" value="0.13"/>
+        <value type="double" value="0.13"/>
+        <value type="double" value="0.14999999999999999"/>
+        <value type="double" value="0.93000000000000005"/>
+      </property>
+    </property>
+    <property name="dark-mode" type="bool" value="true"/>
+    <property name="panel-2" type="empty">
+      <property name="position" type="string" value="p=10;x=0;y=0"/>
+      <property name="length" type="double" value="1"/>
+      <property name="length-adjust" type="bool" value="true"/>
+      <property name="size" type="uint" value="64"/>
+      <property name="icon-size" type="uint" value="44"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="autohide-behavior" type="uint" value="1"/>
+      <property name="enable-struts" type="bool" value="false"/>
+      <property name="background-style" type="uint" value="1"/>
+      <property name="background-rgba" type="array">
+        <value type="double" value="0"/>
+        <value type="double" value="0"/>
+        <value type="double" value="0"/>
+        <value type="double" value="0"/>
+      </property>
+      <property name="plugin-ids" type="array">
+        <value type="int" value="23"/>
+      </property>
+    </property>
+  </property>
+  <property name="plugins" type="empty">
+    <property name="plugin-2" type="string" value="tasklist">
+      <property name="grouping" type="uint" value="1"/>
+      <property name="show-labels" type="bool" value="false"/>
+      <property name="flat-buttons" type="bool" value="true"/>
+      <property name="show-handle" type="bool" value="false"/>
+    </property>
+    <property name="plugin-8" type="string" value="pulseaudio">
+      <property name="enable-keyboard-shortcuts" type="bool" value="true"/>
+      <property name="show-notifications" type="bool" value="true"/>
+      <property name="known-players" type="string" value="Brave"/>
+    </property>
+    <property name="plugin-7" type="string" value="datetime">
+      <property name="layout" type="uint" value="3"/>
+      <property name="time-format" type="string" value="%a %d %b  %I:%M %p"/>
+    </property>
+    <property name="plugin-12" type="string" value="showdesktop"/>
+    <property name="plugin-15" type="string" value="systray">
+      <property name="names-ordered" type="array">
+        <value type="string" value="package update indicator"/>
+        <value type="string" value="task manager"/>
+        <value type="string" value="thunar"/>
+        <value type="string" value="networkmanager applet"/>
+        <value type="string" value="network"/>
+      </property>
+      <property name="square-icons" type="bool" value="true"/>
+      <property name="known-legacy-items" type="array">
+        <value type="string" value="wi-fi"/>
+        <value type="string" value="blueman"/>
+        <value type="string" value="bluetooth"/>
+        <value type="string" value="blueman-tray"/>
+        <value type="string" value="cc-tray"/>
+        <value type="string" value="clipman"/>
+        <value type="string" value="linux lite updates — up to date · checked 0 s ago"/>
+        <value type="string" value="org.bleachbit.bleachbit"/>
+        <value type="string" value="network"/>
+        <value type="string" value="package update indicator"/>
+        <value type="string" value="thunar"/>
+        <value type="string" value="ibus panel"/>
+      </property>
+      <property name="known-items" type="array">
+        <value type="string" value="discord_status_icon_1"/>
+        <value type="string" value="anytype_status_icon_1"/>
+        <value type="string" value="Claude_status_icon_1"/>
+        <value type="string" value="lite-update-tray"/>
+        <value type="string" value="BLEACHBIT"/>
+        <value type="string" value="org.guido-berhoerster.code.package-update-indicator"/>
+        <value type="string" value="blueman"/>
+        <value type="string" value="nm-applet"/>
+      </property>
+      <property name="symbolic-icons" type="bool" value="true"/>
+      <property name="icon-size" type="int" value="16"/>
+    </property>
+    <property name="plugin-3" type="string" value="separator">
+      <property name="expand" type="bool" value="true"/>
+      <property name="style" type="uint" value="0"/>
+    </property>
+    <property name="plugin-6" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="15800853472.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-10" type="string" value="whiskermenu">
+      <property name="button-title" type="string" value="Menu"/>
+      <property name="button-icon" type="string" value="@HOME@/.local/share/icons/tux-menu.svg"/>
+      <property name="show-button-title" type="bool" value="false"/>
+      <property name="launcher-show-name" type="bool" value="true"/>
+      <property name="hover-switch-category" type="bool" value="true"/>
+      <property name="view-mode" type="int" value="0"/>
+      <property name="sort-categories" type="bool" value="false"/>
+      <property name="favorites-in-recent" type="bool" value="true"/>
+      <property name="position-search-alternate" type="bool" value="false"/>
+      <property name="position-commands-alternate" type="bool" value="false"/>
+      <property name="position-categories-alternate" type="bool" value="true"/>
+      <property name="menu-width" type="int" value="720"/>
+      <property name="menu-height" type="int" value="600"/>
+      <property name="show-command-switchuser" type="bool" value="false"/>
+      <property name="favorites" type="array">
+        <value type="string" value="com.anthropic.Claude.desktop"/>
+        <value type="string" value="brave-browser.desktop"/>
+        <value type="string" value="xfce4-file-manager.desktop"/>
+        <value type="string" value="lite-terminal.desktop"/>
+        <value type="string" value="com.microsoft.VSCode.desktop"/>
+        <value type="string" value="xfce-settings-manager.desktop"/>
+        <value type="string" value="lite-updates.desktop"/>
+        <value type="string" value="lite-wiki.desktop"/>
+      </property>
+      <property name="search-actions" type="int" value="7">
+        <property name="action-0" type="empty">
+          <property name="name" type="string" value="Man Pages"/>
+          <property name="pattern" type="string" value="#"/>
+          <property name="command" type="string" value="exo-open --launch TerminalEmulator man %s"/>
+          <property name="regex" type="bool" value="false"/>
+        </property>
+        <property name="action-1" type="empty">
+          <property name="name" type="string" value="Search the Web"/>
+          <property name="pattern" type="string" value="?"/>
+          <property name="command" type="string" value="exo-open --launch WebBrowser https://duckduckgo.com/?q=%u"/>
+          <property name="regex" type="bool" value="false"/>
+        </property>
+        <property name="action-2" type="empty">
+          <property name="name" type="string" value="Search for Files"/>
+          <property name="pattern" type="string" value="-"/>
+          <property name="command" type="string" value="catfish --path=~ --start %s"/>
+          <property name="regex" type="bool" value="false"/>
+        </property>
+        <property name="action-3" type="empty">
+          <property name="name" type="string" value="Wikipedia"/>
+          <property name="pattern" type="string" value="!w"/>
+          <property name="command" type="string" value="exo-open --launch WebBrowser https://en.wikipedia.org/wiki/%u"/>
+          <property name="regex" type="bool" value="false"/>
+        </property>
+        <property name="action-4" type="empty">
+          <property name="name" type="string" value="Run in Terminal"/>
+          <property name="pattern" type="string" value="!"/>
+          <property name="command" type="string" value="exo-open --launch TerminalEmulator %s"/>
+          <property name="regex" type="bool" value="false"/>
+        </property>
+        <property name="action-5" type="empty">
+          <property name="name" type="string" value="Open URI"/>
+          <property name="pattern" type="string" value="^(file|http|https):\/\/(.*)$"/>
+          <property name="command" type="string" value="exo-open \0"/>
+          <property name="regex" type="bool" value="true"/>
+        </property>
+        <property name="action-6" type="empty">
+          <property name="name" type="string" value="Web Search"/>
+          <property name="pattern" type="string" value="?"/>
+          <property name="command" type="string" value="exo-open --launch WebBrowser https://cse.google.com/cse?cx=006509465696283590503:mookvjo3sfw&amp;ie=UTF-8&amp;q=%u"/>
+          <property name="regex" type="bool" value="false"/>
+        </property>
+      </property>
+      <property name="position-categories-horizontal" type="bool" value="false"/>
+      <property name="category-icon-size" type="int" value="1"/>
+      <property name="item-icon-size" type="int" value="4"/>
+      <property name="menu-opacity" type="int" value="100"/>
+      <property name="profile-shape" type="int" value="0"/>
+      <property name="show-command-settings" type="bool" value="true"/>
+      <property name="show-command-lockscreen" type="bool" value="true"/>
+      <property name="show-command-logout" type="bool" value="true"/>
+    </property>
+    <property name="plugin-1" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="15800874871.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-4" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="17962928481.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-5" type="string" value="power-manager-plugin"/>
+    <property name="plugin-20" type="string" value="separator">
+      <property name="expand" type="bool" value="true"/>
+      <property name="style" type="uint" value="0"/>
+    </property>
+    <property name="plugin-21" type="string" value="separator">
+      <property name="style" type="uint" value="1"/>
+    </property>
+    <property name="plugin-22" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="theme-toggle.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-23" type="string" value="docklike"/>
+    <property name="clipman" type="empty">
+      <property name="settings" type="empty">
+        <property name="max-texts-in-history" type="int" value="20"/>
+        <property name="save-on-quit" type="bool" value="true"/>
+        <property name="add-primary-clipboard" type="bool" value="false"/>
+        <property name="history-ignore-primary-clipboard" type="bool" value="true"/>
+      </property>
+      <property name="tweaks" type="empty">
+        <property name="popup-at-pointer" type="bool" value="true"/>
+        <property name="paste-on-activate" type="int" value="1"/>
+      </property>
+    </property>
+    <property name="plugin-25" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="control-center.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-30" type="string" value="appmenu">
+      <property name="plugins" type="empty">
+        <property name="plugin-30" type="empty">
+          <property name="bold-application-name" type="bool" value="true"/>
+          <property name="expand" type="bool" value="true"/>
+        </property>
+      </property>
+    </property>
+    <property name="plugin-32" type="string" value="wckbuttons"/>
+  </property>
+</channel>

@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+# Runs Linux Lite's own update window, but names it com.linuxliteos.updates so the
+# dock can match it to its launcher and show the right icon (it says "python3" otherwise).
+import runpy, sys
+from gi.repository import GLib
+
+APP = '/usr/bin/lite-updates'
+GLib.set_prgname('com.linuxliteos.updates')
+sys.argv[0] = APP
+runpy.run_path(APP, run_name='__main__')

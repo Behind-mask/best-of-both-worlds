@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi and Bluetooth icons
+Exec=@HOME@/.local/bin/cc-tray
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

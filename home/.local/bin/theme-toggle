@@ -1,0 +1,31 @@
+#!/bin/bash
+# Switch the whole desktop between WhiteSur Light and Dark.
+# Usage: theme-toggle            (switch to the other mode)
+#        theme-toggle dark|light (force a mode)
+cur=$(xfconf-query -c xsettings -p /Net/ThemeName)
+want=$1
+if [ -z "$want" ]; then [ "$cur" = "WhiteSur-Dark" ] && want=light || want=dark; fi
+if [ "$want" = light ]; then
+  t=WhiteSur-Light; i=WhiteSur-light; dm=false; scheme=prefer-light
+else
+  t=WhiteSur-Dark;  i=WhiteSur-dark;  dm=true;  scheme=prefer-dark
+fi
+# Xfce: windows, borders, icons, panels
+xfconf-query -c xsettings -p /Net/ThemeName -s $t
+xfconf-query -c xfwm4 -p /general/theme -s $t
+xfconf-query -c xsettings -p /Net/IconThemeName -s $i
+xfconf-query -c xfce4-panel -p /panels/dark-mode -s $dm
+# Apps like Brave, VS Code, Claude, Teams read the system color scheme from here
+gsettings set org.gnome.desktop.interface color-scheme $scheme
+gsettings set org.gnome.desktop.interface gtk-theme $t
+gsettings set org.gnome.desktop.interface icon-theme $i
+# GTK4 / libadwaita apps
+mkdir -p ~/.config/gtk-4.0
+printf '[Settings]\ngtk-application-prefer-dark-theme=%s\n' $dm > ~/.config/gtk-4.0/settings.ini
+# Dock + window-preview colors
+cp ~/.config/gtk-3.0/dock-$want.css ~/.config/gtk-3.0/dock-colors.css
+# Top bar: frosted background so it reads well when it slides over windows
+if [ "$want" = light ]; then rgba="-s 0.965 -s 0.965 -s 0.975 -s 0.93"; else rgba="-s 0.13 -s 0.13 -s 0.15 -s 0.93"; fi
+xfconf-query -c xfce4-panel -p /panels/panel-1/background-style -n -t uint -s 1
+xfconf-query -c xfce4-panel -p /panels/panel-1/background-rgba -n -t double -t double -t double -t double $rgba
+xfce4-panel -r

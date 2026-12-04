@@ -1,0 +1,11 @@
+#!/bin/bash
+# Bring back title bars on maximized windows; remove title/buttons from the top bar.
+xfconf-query -c xfwm4 -p /general/titleless_maximize -s false
+args=()
+for i in $(xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids | grep -E '^[0-9]+$' | grep -vxE '31|32|33'); do args+=(-t int -s "$i"); done
+xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids --force-array "${args[@]}"
+for i in 31 32 33; do xfconf-query -c xfce4-panel -p /plugins/plugin-$i -r -R; done
+rm -f ~/.config/autostart/topbar-buttons-filter.desktop
+[ -f "$XDG_RUNTIME_DIR/topbar-buttons-filter.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/topbar-buttons-filter.pid")" 2>/dev/null
+xfce4-panel -r
+echo "Done. Maximized windows have their title bars again."
