@@ -15,7 +15,7 @@ xfconf-query -c xsettings -p /Net/ThemeName -s $t
 xfconf-query -c xfwm4 -p /general/theme -s $t
 xfconf-query -c xsettings -p /Net/IconThemeName -s $i
 xfconf-query -c xfce4-panel -p /panels/dark-mode -s $dm
-# Apps like Brave, VS Code, Claude, Teams read the system color scheme from here
+# Apps like Brave, VS Code, Teams read the system color scheme from here
 gsettings set org.gnome.desktop.interface color-scheme $scheme
 gsettings set org.gnome.desktop.interface gtk-theme $t
 gsettings set org.gnome.desktop.interface icon-theme $i

@@ -99,7 +99,6 @@
       <property name="known-items" type="array">
         <value type="string" value="discord_status_icon_1"/>
         <value type="string" value="anytype_status_icon_1"/>
-        <value type="string" value="Claude_status_icon_1"/>
         <value type="string" value="lite-update-tray"/>
         <value type="string" value="BLEACHBIT"/>
         <value type="string" value="org.guido-berhoerster.code.package-update-indicator"/>
@@ -134,7 +133,6 @@
       <property name="menu-height" type="int" value="600"/>
       <property name="show-command-switchuser" type="bool" value="false"/>
       <property name="favorites" type="array">
-        <value type="string" value="com.anthropic.Claude.desktop"/>
         <value type="string" value="brave-browser.desktop"/>
         <value type="string" value="xfce4-file-manager.desktop"/>
         <value type="string" value="lite-terminal.desktop"/>

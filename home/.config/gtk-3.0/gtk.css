@@ -3,7 +3,7 @@ scrolledwindow undershoot.top, scrolledwindow undershoot.right, scrolledwindow u
 
 
 
-/* === macOS-style desktop tweaks (added by Claude) === */
+/* === macOS-style desktop tweaks === */
 @import url("dock-colors.css");
 
 /* Dock: glassy rounded shelf */

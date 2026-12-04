@@ -7,7 +7,6 @@
     <property name="known_applications" type="array">
       <value type="string" value="blueman"/>
       <value type="string" value="brave-browser"/>
-      <value type="string" value="com.anthropic.Claude"/>
       <value type="string" value="discord"/>
       <value type="string" value="Lite Update Tray"/>
       <value type="string" value="nm-applet"/>
