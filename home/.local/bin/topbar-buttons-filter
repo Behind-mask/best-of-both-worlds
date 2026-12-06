@@ -1,31 +1,69 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 """Hide the top bar's window buttons while the active app draws its own (no double buttons).
 
 The buttons are the 'wckbuttons' panel plugin; its slot is clipped to nothing and restored.
+Plain Xlib (no GTK) and event-driven: it sleeps until the active window changes, the
+active window's decoration hint changes, or the panel slot goes away (panel restart).
 """
 import ctypes
 import os
+import select
 import signal
-import subprocess
+import struct
+import sys
+import time
 
-import gi
-gi.require_version('Gtk', '3.0')
-gi.require_version('Gdk', '3.0')
-gi.require_version('Wnck', '3.0')
-from gi.repository import GLib, Gtk, Wnck
-
+c_ul, c_int, c_uint, c_vp, c_long = ctypes.c_ulong, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_long
 x11 = ctypes.CDLL('libX11.so.6')
 xext = ctypes.CDLL('libXext.so.6')
-x11.XOpenDisplay.restype = ctypes.c_void_p
-dpy = ctypes.c_void_p(x11.XOpenDisplay(None))
+x11.XOpenDisplay.restype = c_vp
+x11.XDefaultRootWindow.restype = c_ul
+x11.XDefaultRootWindow.argtypes = [c_vp]
+x11.XInternAtom.restype = c_ul
+x11.XInternAtom.argtypes = [c_vp, ctypes.c_char_p, c_int]
+x11.XSelectInput.argtypes = [c_vp, c_ul, c_long]
+x11.XSync.argtypes = [c_vp, c_int]
+x11.XPending.argtypes = [c_vp]
+x11.XNextEvent.argtypes = [c_vp, c_vp]
+x11.XConnectionNumber.argtypes = [c_vp]
+x11.XFree.argtypes = [c_vp]
+x11.XGetWindowProperty.argtypes = [c_vp, c_ul, c_ul, c_long, c_long, c_int, c_ul,
+                                   ctypes.POINTER(c_ul), ctypes.POINTER(c_int), ctypes.POINTER(c_ul),
+                                   ctypes.POINTER(c_ul), ctypes.POINTER(ctypes.POINTER(c_ul))]
+x11.XGetGeometry.argtypes = [c_vp, c_ul] + [c_vp] * 7
+xext.XShapeCombineRectangles.argtypes = [c_vp, c_ul, c_int, c_int, c_int, c_vp, c_int, c_int, c_int]
+xext.XShapeCombineMask.argtypes = [c_vp, c_ul, c_int, c_int, c_int, c_ul, c_int]
+
+dpy = x11.XOpenDisplay(None)
+if not dpy:
+    sys.exit('topbar-buttons-filter: no display')
+dpy = c_vp(dpy)
 # a slot window can vanish while the panel restarts; that must not end the helper
-ignore = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda *_: 0)
+ignore = ctypes.CFUNCTYPE(c_int, c_vp, c_vp)(lambda *_: 0)
 x11.XSetErrorHandler(ignore)
-x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
-xext.XShapeCombineRectangles.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
-                                         ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-xext.XShapeCombineMask.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
-                                   ctypes.c_int, ctypes.c_ulong, ctypes.c_int]
+root = x11.XDefaultRootWindow(dpy)
+ACTIVE = x11.XInternAtom(dpy, b'_NET_ACTIVE_WINDOW', 0)
+MOTIF = x11.XInternAtom(dpy, b'_MOTIF_WM_HINTS', 0)
+PROPERTY, STRUCTURE = 1 << 22, 1 << 17                 # PropertyChangeMask, StructureNotifyMask
+PROPERTY_NOTIFY, DESTROY_NOTIFY = 28, 17
+
+
+def prop(w, atom, n):
+    t, f, cnt, after = c_ul(), c_int(), c_ul(), c_ul()
+    data = ctypes.POINTER(c_ul)()
+    if x11.XGetWindowProperty(dpy, w, atom, 0, n, 0, 0, ctypes.byref(t), ctypes.byref(f),
+                              ctypes.byref(cnt), ctypes.byref(after), ctypes.byref(data)) != 0 or not data:
+        return []
+    out = [data[i] for i in range(cnt.value)]
+    x11.XFree(data)
+    return out
+
+
+def exists(w):
+    r, u = c_ul(), c_uint()
+    i = c_int()
+    return bool(x11.XGetGeometry(dpy, w, ctypes.byref(r), ctypes.byref(i), ctypes.byref(i),
+                                 ctypes.byref(u), ctypes.byref(u), ctypes.byref(u), ctypes.byref(u)))
 
 
 def set_hidden(xid, hidden):
@@ -35,11 +73,8 @@ def set_hidden(xid, hidden):
         xext.XShapeCombineMask(dpy, xid, 0, 0, 0, 0, 0)
     x11.XSync(dpy, 0)
 
-screen = Wnck.Screen.get_default()
-state = None          # (slot window id, hidden) last applied
 
-
-def slot():
+def find_slot():
     """X window id of the panel slot holding the buttons plugin."""
     for pid in os.listdir('/proc'):
         if not pid.isdigit():
@@ -50,56 +85,92 @@ def slot():
         except OSError:
             continue
         if len(args) > 3 and args[0].endswith(b'wrapper-2.0') and args[1].endswith(b'/libwckbuttons.so'):
-            return int(args[3])
+            try:
+                w = int(args[3])
+            except ValueError:
+                continue
+            if exists(w):       # an old plugin still shutting down may name a dead window
+                return w
     return None
 
 
 def draws_own_buttons(xid):
-    out = subprocess.run(['xprop', '-id', str(xid), '_MOTIF_WM_HINTS'], capture_output=True, text=True).stdout
-    try:
-        v = [int(p, 0) for p in out.split('=', 1)[1].split(',')]
-    except (IndexError, ValueError):
-        return False
-    return bool(v[0] & 2) and v[2] == 0       # app asked for no system title bar
+    v = prop(xid, MOTIF, 5)
+    return len(v) >= 3 and bool(v[0] & 2) and v[2] == 0      # app asked for no system title bar
 
 
-cached = None
+slot = None           # panel slot window
+watched = 0           # active window whose hint changes we listen to
+state = None          # (slot, hidden) last applied
 
 
 def apply(force=False):
-    global state, cached
-    if cached is None:
-        cached = slot()
-    win = screen.get_active_window()
-    hide = bool(win) and draws_own_buttons(win.get_xid())
-    if cached is None or (state == (cached, hide) and not force):
+    global watched, state
+    act = (prop(root, ACTIVE, 1) or [0])[0]
+    if act != watched:
+        if watched:
+            x11.XSelectInput(dpy, watched, 0)
+        watched = act
+        if act:
+            x11.XSelectInput(dpy, act, PROPERTY)
+    hide = bool(act) and draws_own_buttons(act)
+    if slot is None or (state == (slot, hide) and not force):
         return
-    set_hidden(cached, hide)
-    state = (cached, hide)
+    set_hidden(slot, hide)
+    state = (slot, hide)
 
 
-def refresh():
-    """Re-apply every second: a reloaded panel can reuse the same window id for a
-    new, unclipped slot, so comparing ids is not enough."""
-    global cached
-    cached = slot()
-    apply(force=True)
-    return True
+def look_for_slot():
+    """(Re)find the slot; listen for it being destroyed (panel restart)."""
+    global slot
+    slot = find_slot()
+    if slot:
+        x11.XSelectInput(dpy, slot, STRUCTURE)
+        x11.XSync(dpy, 0)
+        apply(force=True)
+    return slot
 
 
-def quit_():
-    if cached:
-        set_hidden(cached, False)
-    Gtk.main_quit()
+def quit_(*_):
+    if slot:
+        set_hidden(slot, False)
+    sys.exit(0)
 
 
-screen.connect('active-window-changed', lambda *_: apply())
-screen.force_update()
-cached = slot()
-apply(force=True)
-GLib.timeout_add_seconds(1, refresh)
 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, s, quit_)
+    signal.signal(s, quit_)
 with open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "topbar-buttons-filter.pid"), "w") as f:
     f.write(str(os.getpid()))
-Gtk.main()
+
+x11.XSelectInput(dpy, root, PROPERTY)
+look_for_slot()
+apply(force=True)
+fd = x11.XConnectionNumber(dpy)
+ev = ctypes.create_string_buffer(192)
+search_until = 0.0     # after the slot vanished: look for the new one for a while
+while True:
+    if not x11.XPending(dpy):
+        if slot is None:
+            # no panel (yet): look again quickly right after a restart, slowly otherwise
+            wait = 0.5 if time.monotonic() < search_until else 5
+        else:
+            wait = None
+        if not select.select([fd], [], [], wait)[0]:
+            if slot is None:
+                look_for_slot()
+            continue
+    changed = False
+    while x11.XPending(dpy):
+        x11.XNextEvent(dpy, ev)
+        etype = struct.unpack_from('i', ev.raw)[0]
+        win = struct.unpack_from('L', ev.raw, 32)[0]
+        if etype == PROPERTY_NOTIFY:
+            atom = struct.unpack_from('L', ev.raw, 40)[0]
+            if (win == root and atom == ACTIVE) or (win == watched and atom == MOTIF):
+                changed = True
+        elif etype == DESTROY_NOTIFY and win == slot:
+            # panel restarting: its new slot may even reuse this window id
+            slot, state = None, None
+            search_until = time.monotonic() + 30
+    if changed:
+        apply()

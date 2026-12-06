@@ -2,13 +2,28 @@
 # LightDM starts this as the login screen. If the macOS-style screen cannot
 # start, the standard Linux Lite login screen (lightdm-gtk-greeter) is used.
 # Turn it off without uninstalling:  sudo touch /etc/lightdm/bobw-greeter.disable
+#
+# The start-up self test (greeter.py --check) takes about a second, and used to run
+# before every login and every unlock. It now runs only when something it depends on
+# changed (the greeter, Python, GTK, LightDM or the wallpaper files); a passed test is
+# remembered in the login screen's own cache folder.
 DIR=$(dirname "$(readlink -f "$0")")
 if [ -d /usr/share/icons/WhiteSur-cursors ]; then
   export XCURSOR_THEME=WhiteSur-cursors XCURSOR_SIZE=24
 fi
-if [ ! -e /etc/lightdm/bobw-greeter.disable ] &&
+[ -e /etc/lightdm/bobw-greeter.disable ] && exec /usr/sbin/lightdm-gtk-greeter
+
+STAMP="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/bobw-greeter/check-passed"
+LIB=/usr/lib/x86_64-linux-gnu
+KEY=$(ls -lLd --time-style=+%s "$DIR/greeter.py" "$(readlink -f /usr/bin/python3)" \
+        "$LIB/libgtk-3.so.0" "$LIB/girepository-1.0/Gtk-3.0.typelib" \
+        "$LIB/girepository-1.0/LightDM-1.typelib" /usr/lib/python3/dist-packages/gi/__init__.py \
+        /var/lib/bobw-greeter/wallpaper.jpg "$DIR/wallpaper.jpg" 2>&1 | cksum)
+if [ "$(cat "$STAMP" 2>/dev/null)" = "$KEY" ] ||
    timeout 20 python3 -I "$DIR/greeter.py" --check >/dev/null; then
+  { mkdir -p "$(dirname "$STAMP")" && echo "$KEY" >"$STAMP"; } 2>/dev/null
   exec python3 -I "$DIR/greeter.py"
 fi
+rm -f "$STAMP" 2>/dev/null
 echo "bobw-greeter: using lightdm-gtk-greeter instead" >&2
 exec /usr/sbin/lightdm-gtk-greeter

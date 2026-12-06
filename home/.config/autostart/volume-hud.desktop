@@ -4,4 +4,6 @@ Name=Volume popup
 Comment=macOS-style volume popup for the volume keys
 Exec=@HOME@/.local/bin/volume-hud
 NoDisplay=true
-X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-enabled=false
+Hidden=true
+# Not started on its own any more: cc-tray runs it inside its own process (less memory).

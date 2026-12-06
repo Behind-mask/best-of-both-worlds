@@ -4,7 +4,8 @@
 # setting for that. blueman-tray is a single-instance app ("org.blueman.Tray"), so
 # when this program holds that name, each new blueman-tray just hands over and quits.
 # Blueman's pairing/agent (blueman-applet) keeps working.
-import os, signal, subprocess, time
+# Normally runs inside cc-tray (start()); can still run on its own.
+import os, signal, time
 import gi
 from gi.repository import Gio, GLib
 
@@ -12,12 +13,17 @@ APP_ID = 'org.blueman.Tray'
 
 
 def close_running_trays():
-    out = subprocess.run(['ps', '-eo', 'pid=,args='], capture_output=True, text=True).stdout
-    for line in out.splitlines():
-        pid, _, args = line.strip().partition(' ')
-        parts = args.split()
+    me = os.getpid()
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit() or int(pid) == me:
+            continue
+        try:
+            with open('/proc/%s/cmdline' % pid, 'rb') as f:
+                parts = f.read().split(b'\0')
+        except OSError:
+            continue
         # match exactly "python3 /usr/bin/blueman-tray" (never this program)
-        if len(parts) >= 2 and parts[1] == '/usr/bin/blueman-tray' and int(pid) != os.getpid():
+        if len(parts) >= 2 and parts[1] == b'/usr/bin/blueman-tray':
             try:
                 os.kill(int(pid), signal.SIGTERM)
             except OSError:
@@ -29,15 +35,41 @@ class Blocker(Gio.Application):
         pass                          # blueman-tray asked to show its icon: do nothing
 
 
-for attempt in range(40):
+def try_once():
+    """Close old trays and take the name. Returns the held app, or None to retry."""
     close_running_trays()
     app = Blocker(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
     try:
         app.register(None)
     except GLib.Error:
+        return None
+    if app.get_is_remote():
+        return None                   # an old tray still owns the name: try again
+    app.hold()
+    return app
+
+
+def start(tries=40):
+    """Inside a program that already runs a GLib main loop: hold the name, retrying
+    every 0.5 s without blocking. Returns a list that gets the app once held."""
+    held = []
+    left = [tries]
+
+    def attempt():
+        app = try_once()
+        if app:
+            held.append(app)
+            return False
+        left[0] -= 1
+        return left[0] > 0
+    if attempt():
+        GLib.timeout_add(500, attempt)
+    return held
+
+
+if __name__ == '__main__':
+    for _ in range(40):
+        app = try_once()
+        if app:
+            raise SystemExit(app.run([]))
         time.sleep(0.5)
-        continue
-    if not app.get_is_remote():
-        app.hold()
-        raise SystemExit(app.run([]))
-    time.sleep(0.5)                   # an old tray still owns the name: try again

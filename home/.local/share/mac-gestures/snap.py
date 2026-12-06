@@ -40,13 +40,69 @@ def slots():
             "BL": (0, b, a, h - b), "BR": (a, b, w - a, h - b)}
 
 
+import ctypes as _C
+_X = _C.CDLL("libX11.so.6")
+_X.XOpenDisplay.restype = _C.c_void_p
+_X.XInternAtom.restype = _C.c_ulong
+_X.XInternAtom.argtypes = [_C.c_void_p, _C.c_char_p, _C.c_int]
+_X.XGetWindowProperty.argtypes = [_C.c_void_p, _C.c_ulong, _C.c_ulong, _C.c_long, _C.c_long, _C.c_int,
+                                  _C.c_ulong, _C.POINTER(_C.c_ulong), _C.POINTER(_C.c_int),
+                                  _C.POINTER(_C.c_ulong), _C.POINTER(_C.c_ulong),
+                                  _C.POINTER(_C.POINTER(_C.c_long))]
+_X.XDeleteProperty.argtypes = [_C.c_void_p, _C.c_ulong, _C.c_ulong]
+_X.XFree.argtypes = [_C.c_void_p]
+_X.XFlush.argtypes = [_C.c_void_p]
+_X.XSync.argtypes = [_C.c_void_p, _C.c_int]
+_X.XSetErrorHandler.restype = _C.c_void_p
+_X.XSetErrorHandler.argtypes = [_C.c_void_p]
+_IGNORE = _C.CFUNCTYPE(_C.c_int, _C.c_void_p, _C.c_void_p)(lambda *_: 0)
+_dpy = None
+
+
+class _quiet:
+    """X errors (a window closing meanwhile) must not reach GDK's handler, which would
+    end the whole helper: ignore them while we talk to the server."""
+    def __enter__(self):
+        self.old = _X.XSetErrorHandler(_C.cast(_IGNORE, _C.c_void_p))
+
+    def __exit__(self, *a):
+        _X.XSync(_display(), 0)
+        _X.XSetErrorHandler(self.old)
+
+
+def _display():
+    """Own X connection for reading window properties (used on the GTK thread only)."""
+    global _dpy
+    if _dpy is None:
+        _dpy = _C.c_void_p(_X.XOpenDisplay(None))
+    return _dpy
+
+
 def prop(win, name):
-    """A window's list of numbers for one property (empty if not set)."""
-    out = subprocess.run(["xprop", "-id", str(win.get_xid()), name],
-                         capture_output=True, text=True, timeout=2).stdout
-    if "=" not in out:
+    """A window's list of numbers for one property (empty if not set). Read directly from
+    the X server: starting xprop for this took 10-20 ms per call."""
+    d = _display()
+    t, f, n, after = _C.c_ulong(), _C.c_int(), _C.c_ulong(), _C.c_ulong()
+    data = _C.POINTER(_C.c_long)()
+    atom = _X.XInternAtom(d, name.encode(), 1)
+    if not atom:
         return []
-    return [int(v) for v in out.split("=", 1)[1].split(",") if v.strip().isdigit()]
+    with _quiet():
+        bad = _X.XGetWindowProperty(d, win.get_xid(), atom, 0, 64, 0, 0, _C.byref(t), _C.byref(f),
+                                    _C.byref(n), _C.byref(after), _C.byref(data)) != 0
+    if bad or not data:
+        return []
+    out = [data[i] for i in range(n.value)] if f.value == 32 else []
+    _X.XFree(data)
+    return out
+
+
+def remove_prop(win, name):
+    d = _display()
+    atom = _X.XInternAtom(d, name.encode(), 1)
+    if atom:
+        with _quiet():
+            _X.XDeleteProperty(d, win.get_xid(), atom)
 
 
 def shadow(win):
@@ -87,8 +143,7 @@ class Snapper:
     def release(self, win):
         """Make a maximized or full-screen-browser window movable."""
         if prop(win, "_TOPBAR_IMMERSIVE"):
-            subprocess.run(["xprop", "-id", str(win.get_xid()), "-remove",
-                            "_TOPBAR_IMMERSIVE"], timeout=2)
+            remove_prop(win, "_TOPBAR_IMMERSIVE")
         if win.is_fullscreen():
             win.set_fullscreen(False)
         win.unmaximize()

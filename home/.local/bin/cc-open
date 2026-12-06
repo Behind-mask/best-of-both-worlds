@@ -1,0 +1,9 @@
+#!/bin/sh
+# Opens the Control Center fast: hands the request to the always-running cc-tray, which
+# hosts it, through a pipe (no Python start). Same arguments as control-center.
+# Falls back to starting control-center itself when cc-tray is not running.
+pipe="${XDG_RUNTIME_DIR:-/tmp}/control-center.fifo"
+if [ -p "$pipe" ]; then
+  timeout 1 sh -c 'p=$1; shift; echo "$*" > "$p"' - "$pipe" "$@" && exit 0
+fi
+exec "$(dirname "$0")/control-center" "$@"

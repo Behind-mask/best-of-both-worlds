@@ -12,10 +12,12 @@ import sys
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urlparse
 
-from gi.repository import Gio, GLib
-
+# gi (GLib/Gio) is imported only for "other apps" below: loading it took most of the
+# ~0.4 s this needed, and VS Code, Thunar and browsers don't need it.
 LIMIT = 10
 HOME = os.path.expanduser('~')
+DATA_HOME = os.environ.get('XDG_DATA_HOME') or os.path.join(HOME, '.local', 'share')
+CONFIG_HOME = os.environ.get('XDG_CONFIG_HOME') or os.path.join(HOME, '.config')
 
 
 def emit(label, icon, argv):
@@ -65,7 +67,7 @@ def vscode():
 
 def recent_files():
     """(path, mime, set of program names that used it), newest first."""
-    path = os.path.join(GLib.get_user_data_dir(), 'recently-used.xbel')
+    path = os.path.join(DATA_HOME, 'recently-used.xbel')
     if not os.path.exists(path):
         return []
     out = []
@@ -95,7 +97,7 @@ def file_manager():
         folder = file if os.path.isdir(file) else os.path.dirname(file)
         if folder not in seen and folder != HOME and not folder.startswith(('/tmp', HOME + '/.')):
             seen.append(folder)
-    bookmarks = os.path.join(GLib.get_user_config_dir(), 'gtk-3.0', 'bookmarks')
+    bookmarks = os.path.join(CONFIG_HOME, 'gtk-3.0', 'bookmarks')
     if os.path.exists(bookmarks):
         with open(bookmarks) as f:
             for line in f:
@@ -108,6 +110,7 @@ def file_manager():
 
 
 def documents(desktop_file, app):
+    from gi.repository import Gio
     program = os.path.basename((app.get_commandline() or '').split(' ')[0]).lower()
     if not program:
         return
@@ -128,6 +131,7 @@ def main(desktop_file):
     elif 'thunar' in name or 'file-manager' in name:
         file_manager()
     elif not name.startswith(('brave', 'com.anthropic')):
+        from gi.repository import Gio
         app = Gio.DesktopAppInfo.new_from_filename(desktop_file)
         if app:
             documents(desktop_file, app)

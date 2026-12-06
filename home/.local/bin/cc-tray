@@ -2,13 +2,41 @@
 # macOS-style Wi-Fi and Bluetooth icons for the Xfce top bar.
 # Clicking an icon opens the matching Control Center view right under it.
 # Uses D-Bus (NetworkManager, BlueZ) — no polling of command-line tools.
-import os, subprocess
+#
+# To save memory and start-up time this one always-running process also hosts:
+#   - the Control Center itself (so it opens at once instead of starting Python + GTK),
+#     also reachable through $XDG_RUNTIME_DIR/control-center.fifo (see cc-open)
+#   - the volume popup (volume-hud, fed by volume-key through its pipe)
+#   - the blueman tray blocker (holds org.blueman.Tray)
+# Each of those scripts still works on its own if this one is not running.
+import os, stat, subprocess, sys
+import importlib.machinery, importlib.util
 import gi
 gi.require_version('Gtk', '3.0'); gi.require_version('NM', '1.0')
 from gi.repository import Gtk, Gdk, GLib, Gio, NM
 
-CC = os.path.expanduser('~/.local/bin/control-center')
+BIN = os.path.expanduser('~/.local/bin')
+CC = os.path.join(BIN, 'control-center')
+CC_FIFO = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or '/tmp', 'control-center.fifo')
 SIZE = 16
+cc_app = None            # the hosted Control Center (None: start it as its own program)
+
+
+def load(name, path):
+    """Import one of our scripts (they have no .py name) as a module."""
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def host(what, fn):
+    try:
+        return fn()
+    except Exception as e:                  # never lose the tray icons over a hosted extra
+        print('cc-tray: could not host %s: %r' % (what, e), file=sys.stderr)
+        return None
 
 
 def is_dark():
@@ -16,25 +44,48 @@ def is_dark():
     return 'Dark' in (s.props.gtk_theme_name or '')
 
 
+_pixbufs = {}
+
+
 def symbolic_pixbuf(name):
+    key = (name, is_dark())
+    if key in _pixbufs:
+        return _pixbufs[key]
     theme = Gtk.IconTheme.get_default()
     info = theme.lookup_icon(name, SIZE, Gtk.IconLookupFlags.FORCE_SIZE)
     if info is None:
         info = theme.lookup_icon('image-missing', SIZE, 0)
-    fg = Gdk.RGBA(); fg.parse('#ffffff' if is_dark() else '#1d1d1f')
+    fg = Gdk.RGBA(); fg.parse('#ffffff' if key[1] else '#1d1d1f')
     try:
         pb, _ = info.load_symbolic(fg, None, None, None)
     except Exception:
         pb = info.load_icon()
+    _pixbufs[key] = pb
     return pb
+
+
+def open_cc(args):
+    if cc_app is not None:
+        cc_app.handle(args)
+    else:
+        subprocess.Popen([CC] + args)
 
 
 def open_view(view, icon):
     ok, _screen, area, _orient = icon.get_geometry()
-    args = [CC, f'--{view}']
+    args = [f'--{view}']
     if ok:
         args.append(f'--anchor={area.x + area.width // 2}')
-    subprocess.Popen(args)
+    open_cc(args)
+
+
+def set_icon(obj, name, tip):
+    """Only touch the tray icon when something changed (each change redraws the tray)."""
+    key = (name, tip, is_dark())
+    if getattr(obj, '_shown', None) == key:
+        return
+    obj._shown = key
+    obj.icon.set_from_pixbuf(symbolic_pixbuf(name)); obj.icon.set_tooltip_text(tip)
 
 
 class WifiIcon:
@@ -66,7 +117,7 @@ class WifiIcon:
                     elif d.get_state() in (NM.DeviceState.PREPARE, NM.DeviceState.CONFIG,
                                            NM.DeviceState.IP_CONFIG, NM.DeviceState.NEED_AUTH):
                         name = 'network-wireless-acquiring-symbolic'; tip = 'Wi-Fi: Connecting…'
-        self.icon.set_from_pixbuf(symbolic_pixbuf(name)); self.icon.set_tooltip_text(tip)
+        set_icon(self, name, tip)
         return False
 
 
@@ -75,14 +126,21 @@ class BluetoothIcon:
         self.icon = Gtk.StatusIcon(); self.icon.set_name('cc-bluetooth'); self.icon.set_title('Bluetooth')
         self.icon.connect('activate', lambda i: open_view('bt', i))
         self.icon.connect('popup-menu', lambda i, b, t: open_view('bt', i))
+        self.pending = None
         self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
         self.bus.signal_subscribe('org.bluez', 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
-                                  None, None, 0, lambda *a: GLib.idle_add(self.update))
+                                  None, None, 0, lambda *a: self.soon())
         self.bus.signal_subscribe('org.bluez', 'org.freedesktop.DBus.ObjectManager', None,
-                                  None, None, 0, lambda *a: GLib.idle_add(self.update))
+                                  None, None, 0, lambda *a: self.soon())
         self.update()
 
+    def soon(self):
+        # BlueZ sends bursts of changes (RSSI, battery, ...): read the state once per burst
+        if self.pending is None:
+            self.pending = GLib.timeout_add(250, self.update)
+
     def update(self):
+        self.pending = None
         powered, connected = False, []
         try:
             objs = self.bus.call_sync('org.bluez', '/', 'org.freedesktop.DBus.ObjectManager',
@@ -97,8 +155,41 @@ class BluetoothIcon:
             pass
         name = ('bluetooth-active-symbolic' if powered else 'bluetooth-disabled-symbolic')
         tip = 'Bluetooth: ' + (', '.join(connected) if connected else ('On' if powered else 'Off'))
-        self.icon.set_from_pixbuf(symbolic_pixbuf(name)); self.icon.set_tooltip_text(tip)
+        set_icon(self, name, tip)
         return False
+
+
+def host_control_center():
+    global cc_app
+    app = load('control_center', CC).App()
+    app.register(None)
+    if app.get_is_remote():                  # a separate Control Center is already running
+        return None
+    cc_app = app
+    # cc-open (used by the top-bar button) writes its arguments here, one request per line
+    if os.path.exists(CC_FIFO) and not stat.S_ISFIFO(os.stat(CC_FIFO).st_mode):
+        os.unlink(CC_FIFO)
+    if not os.path.exists(CC_FIFO):
+        os.mkfifo(CC_FIFO, 0o600)
+    fd = os.open(CC_FIFO, os.O_RDONLY | os.O_NONBLOCK)
+    app.fifo_keep = os.open(CC_FIFO, os.O_WRONLY | os.O_NONBLOCK)   # no EOF when writers close
+    buf = [b'']
+
+    def on_fifo(_fd, _cond):
+        try:
+            buf[0] += os.read(fd, 4096)
+        except BlockingIOError:
+            return True
+        *lines, buf[0] = buf[0].split(b'\n')
+        for line in lines:
+            open_cc(line.decode(errors='ignore').split())
+        return True
+    GLib.io_add_watch(fd, GLib.PRIORITY_HIGH, GLib.IO_IN, on_fifo)
+    return app
+
+
+def host_volume_hud():
+    return load('volume_hud', os.path.join(BIN, 'volume-hud')).host()
 
 
 def main():
@@ -106,6 +197,9 @@ def main():
     wifi = WifiIcon()
     # redraw icons in the right color when light/dark mode changes
     Gtk.Settings.get_default().connect('notify::gtk-theme-name', lambda *a: (wifi.update(), bt.update()))
+    extras = [host('Control Center', host_control_center), host('volume popup', host_volume_hud),
+              host('blueman tray blocker', lambda: load('blueman_tray_blocker',
+                                                        os.path.join(BIN, 'blueman-tray-blocker')).start())]
     Gtk.main()
 
 

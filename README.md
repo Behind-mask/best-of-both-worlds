@@ -37,15 +37,15 @@ All scripts are in `home/.local/bin/`.
 
 | Item | What it does |
 | --- | --- |
-| `control-center` | Control Center: Wi-Fi, Bluetooth, music, Focus (do not disturb), Dark Mode, screenshot, brightness, volume. Tiles can be rearranged. |
-| `cc-tray` | Wi-Fi and Bluetooth icons in the top bar that open Control Center. |
+| `control-center`, `cc-open` | Control Center: Wi-Fi, Bluetooth, music, Focus (do not disturb), Dark Mode, screenshot, brightness, volume. Tiles can be rearranged. It runs inside `cc-tray`, so it opens at once; `cc-open` (the top-bar button) passes the click to it. |
+| `cc-tray` | Wi-Fi and Bluetooth icons in the top bar that open Control Center. To save memory this one process also hosts Control Center, the volume popup and the Bluetooth icon blocker. |
 | `theme-toggle` | Switches light and dark. |
 | `mac-notify` | macOS-style notification banners, including battery, charger, Wi-Fi and Bluetooth messages. |
 | `topbar-push` | Fades the hidden top bar in and moves maximized windows down to make room. |
 | `topbar-buttons-filter` | Hides the top-bar window buttons for apps that draw their own. |
 | `immersive-toggle` | Super+Ctrl+F hides a browser's toolbar, macOS full-screen style. |
 | `mac-gestures`, `win-key` | Three and four finger touchpad gestures, Task View, Alt+Tab and Windows-key snapping. Screens are in `home/.local/share/mac-gestures/`. |
-| `volume-hud`, `volume-key` | Volume popup for the volume keys (the keys run the tiny `volume-key`, which passes the press to the running popup). |
+| `volume-hud`, `volume-key` | Volume popup for the volume keys (the keys run the tiny `volume-key`, which passes the press to the popup running inside `cc-tray`). |
 | `dock-preview-center` | Centres dock window previews over their icon. |
 | `dock-recents` | Supplies "recent items" for the dock's right-click menu. |
 | `lite-updates`, `lite-update-tray-autohide` | Gives the updates window the right dock icon; shows the update icon only when there are updates. |

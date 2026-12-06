@@ -3,6 +3,7 @@
 # Desktop: sets every xfce4-desktop "last-image". Lock screen: saves a 1920x1080 copy to
 # /var/lib/bobw-greeter/wallpaper.jpg, which the login/lock screen reads (folder made by
 # greeter/setup.sh and owned by you, so no password is needed).
+import hashlib
 import math
 import os
 import subprocess
@@ -26,6 +27,7 @@ FOLDERS = [os.path.join(HOME, 'Pictures'), os.path.join(HOME, '.local/share/back
 EXTS = ('.jpg', '.jpeg', '.png', '.webp')
 PW, PH = 300, 169          # preview size
 TW, TH = 144, 81           # gallery thumbnail size
+THUMBS = os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.join(HOME, '.cache'), 'wallpaper-settings')
 
 CSS = b"""
 .wp-title { font-weight: 700; font-size: 13px; }
@@ -46,11 +48,17 @@ def desktop_props():
     return [p for p in xfconf('-l').split() if p.endswith('/last-image')]
 
 
-def current_desktop():
-    props = desktop_props()
+def monitor_name():
     d = Gdk.Display.get_default()
     m = d.get_primary_monitor() or d.get_monitor(0)
-    name = (m.get_model() or '') if m else ''
+    return (m.get_model() or '') if m else ''
+
+
+def current_desktop(name=None):
+    """Desktop picture path. Pass name (from monitor_name()) when calling from a thread."""
+    props = desktop_props()
+    if name is None:
+        name = monitor_name()
     for p in props:
         if name and f'/monitor{name}/workspace0/' in p:
             return xfconf('-p', p).strip()
@@ -72,12 +80,31 @@ def cover(pb, w, h):
 
 
 def load_cover(path, w, h):
+    """A w x h picture of path. Small copies are kept in ~/.cache/wallpaper-settings, so
+    big photos (one took 1.4 s to shrink) are only decoded once."""
+    try:
+        st = os.stat(path)
+        key = hashlib.sha1(f'{os.path.realpath(path)}|{st.st_mtime_ns}|{st.st_size}|{w}x{h}'.encode()).hexdigest()
+        cached = os.path.join(THUMBS, key + '.png')
+    except OSError:
+        return None
+    try:
+        return GdkPixbuf.Pixbuf.new_from_file(cached)
+    except GLib.Error:
+        pass
     try:
         # decode at a reduced size first: much faster for big photos
         pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, w * 2, h * 2, True)
-        return cover(pb, w, h)
+        pb = cover(pb, w, h)
     except GLib.Error:
         return None
+    try:
+        os.makedirs(THUMBS, exist_ok=True)
+        pb.savev(cached + '.tmp', 'png', [], [])
+        os.replace(cached + '.tmp', cached)
+    except (GLib.Error, OSError):
+        pass
+    return pb
 
 
 def rounded(cr, x, y, w, h, r):
@@ -98,8 +125,12 @@ class Preview(Gtk.DrawingArea):
         self.connect('draw', self.on_draw)
 
     def set_path(self, path):
-        self.pb = load_cover(path, PW, PH) if path else None
+        self.set_picture(load_cover(path, PW, PH) if path else None)
+
+    def set_picture(self, pb):
+        self.pb = pb
         self.queue_draw()
+        return False
 
     def text(self, cr, s, px, weight, y, alpha=0.95):
         lay = PangoCairo.create_layout(cr)
@@ -210,9 +241,10 @@ class App(Gtk.Application):
         outer.pack_start(sc, True, True, 0)
 
         win.add(outer)
-        self.refresh_previews()
-        win.show_all()
-        threading.Thread(target=self.load_gallery, daemon=True).start()
+        win.show_all()                # show at once; pictures fill in from a thread
+        name = monitor_name()
+        threading.Thread(target=lambda: (self.load_previews(name), self.load_gallery(name)),
+                         daemon=True).start()
 
     def card(self, title, sub, lock):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -261,9 +293,9 @@ class App(Gtk.Application):
             self.target = key
 
     # ------------------------------------------------------------ gallery
-    def load_gallery(self):
+    def load_gallery(self, name):
         seen, paths = set(), []
-        for p in (current_desktop(), current_lock()):
+        for p in (current_desktop(name), current_lock()):
             if p and os.path.isfile(p):
                 paths.append(p)
         for d in FOLDERS:
@@ -355,9 +387,15 @@ class App(Gtk.Application):
         self.msg.set_text(text)
         self.msg.show()
 
+    def load_previews(self, name):
+        """In a thread: the two big previews."""
+        for prev, path in ((self.desk_prev, current_desktop(name)), (self.lock_prev, current_lock())):
+            pb = load_cover(path, PW, PH) if path else None
+            GLib.idle_add(prev.set_picture, pb)
+
     def refresh_previews(self):
-        self.desk_prev.set_path(current_desktop())
-        self.lock_prev.set_path(current_lock())
+        name = monitor_name()
+        threading.Thread(target=self.load_previews, args=(name,), daemon=True).start()
 
 
 if __name__ == '__main__':

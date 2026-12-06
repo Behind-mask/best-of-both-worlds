@@ -343,6 +343,30 @@ signal.signal(signal.SIGHUP, on_signal)
 
 fd = X.XConnectionNumber(dpy)
 ev = ctypes.create_string_buffer(192)
+import struct
+PROPERTY_NOTIFY = 28
+WATCHED_PROPS = {NET_CLIENT_LIST, NET_CUR_DESK, NET_WM_STATE, IMMERSIVE}
+
+
+def wait_for_change(timeout):
+    """Sleep until something that matters happens, or the timeout passes. Root and
+    immersive-window property changes come often (titles, user time, stacking...);
+    only the few properties we use wake the main loop."""
+    deadline = time.monotonic() + timeout
+    while True:
+        relevant = False
+        while X.XPending(dpy):
+            X.XNextEvent(dpy, ev)
+            etype = struct.unpack_from('i', ev.raw)[0]
+            if etype != PROPERTY_NOTIFY or struct.unpack_from('L', ev.raw, 40)[0] in WATCHED_PROPS:
+                relevant = True          # bar/frame moved or (un)mapped, or a property we use
+        if relevant:
+            return
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            return
+
+
 bar = None
 shown = False
 hold = False            # immersive toolbar kept down (bar gone, pointer on toolbar)
@@ -410,6 +434,4 @@ while True:
             hold_since = None
     watch_immersive()
     # sleep until the bar moves (poll the pointer quickly only while a toolbar is held down)
-    select.select([fd], [], [], 0.05 if hold else 0.3 if pending else 3)
-    while X.XPending(dpy):
-        X.XNextEvent(dpy, ev)
+    wait_for_change(0.05 if hold else 0.3 if pending else 3)

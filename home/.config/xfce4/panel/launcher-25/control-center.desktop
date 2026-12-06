@@ -2,6 +2,6 @@
 Type=Application
 Name=Control Center
 Comment=Wi-Fi, Bluetooth, sound, display and more
-Exec=@HOME@/.local/bin/control-center
+Exec=@HOME@/.local/bin/cc-open
 Icon=control-center-symbolic
 Categories=Settings;

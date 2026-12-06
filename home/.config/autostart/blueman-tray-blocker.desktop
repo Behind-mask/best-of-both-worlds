@@ -4,4 +4,6 @@ Name=Hide Blueman tray icon
 Comment=Our own Bluetooth icon (cc-tray) replaces Blueman's tray icon
 Exec=@HOME@/.local/bin/blueman-tray-blocker
 NoDisplay=true
-X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-enabled=false
+Hidden=true
+# Not started on its own any more: cc-tray runs it inside its own process (less memory).

@@ -35,15 +35,13 @@ def get_volume():
     return vol, muted
 
 
-class HUD(Gtk.Application):
-    def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
-        self.win = None
-        self.timer = None
+class Popup:
+    """The popup and its key pipe. Used by the HUD app below, and hosted by cc-tray
+    (which runs it in its own always-running process to save memory)."""
+    win = None
+    timer = None
 
-    def do_startup(self):
-        Gtk.Application.do_startup(self)
-        self.hold()                  # stay resident so the popup can be shown again quickly
+    def setup(self):
         prov = Gtk.CssProvider(); prov.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -74,13 +72,8 @@ class HUD(Gtk.Application):
             self.do_action(word)
         return True
 
-    def do_command_line(self, cl):
-        args = cl.get_arguments()[1:]
-        self.do_action(args[0] if args else '')
-        return 0
-
     def do_action(self, action):
-        self.activate()              # builds the popup, hidden
+        self.build()                 # builds the popup, hidden
         if action == 'up':
             pactl('set-sink-mute', '@DEFAULT_SINK@', '0')
             pactl('set-sink-volume', '@DEFAULT_SINK@', f'+{STEP}%')
@@ -92,7 +85,7 @@ class HUD(Gtk.Application):
             return                   # started without a key: stay quiet
         self.show_level()
 
-    def activate(self):
+    def build(self):
         if self.win is None:
             self.win = Gtk.Window(type=Gtk.WindowType.POPUP)
             self.win.get_style_context().add_class('hud')
@@ -149,6 +142,43 @@ class HUD(Gtk.Application):
         self.timer = None
         self.win.hide()
         return False
+
+
+class Owner:
+    """Gets "volume-hud up|down|mute" started by hand: forwarded to the running popup."""
+    def __init__(self, popup):
+        self.popup = popup
+
+    def command_line(self, app, cl):
+        args = cl.get_arguments()[1:]
+        self.popup.do_action(args[0] if args else '')
+        return 0
+
+
+class HUD(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.popup = Popup()
+        self.connect('command-line', Owner(self.popup).command_line)
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        self.hold()                  # stay resident so the popup can be shown again quickly
+        self.popup.setup()
+
+
+def host():
+    """For cc-tray: run the popup inside the calling program. Owns the app name with a
+    plain Gio.Application (a second Gtk.Application can't live in one process)."""
+    app = Gio.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+    popup = Popup()
+    app.connect('command-line', Owner(popup).command_line)
+    app.register(None)
+    if app.get_is_remote():          # a separate volume-hud already runs: leave it to that one
+        return None
+    app.hold()
+    popup.setup()
+    return app, popup
 
 
 if __name__ == '__main__':

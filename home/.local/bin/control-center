@@ -147,21 +147,37 @@ def bg(fn, done=None):
 
 
 def dark_mode():
-    rc, out, _ = run(['xfconf-query', '-c', 'xsettings', '-p', '/Net/ThemeName'])
-    return 'Dark' in out
+    # the theme name GTK got from xsettings (live): no xfconf-query process needed
+    return 'Dark' in (Gtk.Settings.get_default().props.gtk_theme_name or '')
+
+
+def dbus_get(bus_type, name, path, iface, prop, timeout=1500):
+    """One D-Bus property (None if unavailable): much cheaper than starting nmcli etc."""
+    try:
+        bus = Gio.bus_get_sync(bus_type, None)
+        v = bus.call_sync(name, path, 'org.freedesktop.DBus.Properties', 'Get',
+                          GLib.Variant('(ss)', (iface, prop)), GLib.VariantType('(v)'),
+                          Gio.DBusCallFlags.NONE, timeout, None)
+        return v.unpack()[0]
+    except GLib.Error:
+        return None
 
 
 # ---------------- system state helpers ----------------
 
+NM = ('org.freedesktop.NetworkManager', '/org/freedesktop/NetworkManager')
+
+
 def wifi_state():
-    _, out, _ = run(['nmcli', '-t', '-f', 'WIFI', 'radio'])
-    on = out.strip() == 'enabled'
-    _, dev, _ = run(['nmcli', '-t', '-f', 'TYPE,STATE,CONNECTION', 'dev'])
+    """(Wi-Fi radio on, name of the connected Wi-Fi network or ''), read from NetworkManager over D-Bus."""
+    sysbus = Gio.BusType.SYSTEM
+    on = bool(dbus_get(sysbus, *NM, NM[0], 'WirelessEnabled'))
     ssid = ''
-    for l in dev.splitlines():
-        p = l.split(':', 2)
-        if len(p) == 3 and p[0] == 'wifi' and p[1] == 'connected':
-            ssid = p[2]
+    for ac in dbus_get(sysbus, *NM, NM[0], 'ActiveConnections') or []:
+        iface = NM[0] + '.Connection.Active'
+        if dbus_get(sysbus, NM[0], ac, iface, 'Type') == '802-11-wireless' and \
+                dbus_get(sysbus, NM[0], ac, iface, 'State') == 2:       # 2 = activated
+            ssid = dbus_get(sysbus, NM[0], ac, iface, 'Id') or ''
     return on, ssid
 
 
@@ -263,8 +279,14 @@ def set_backlight(dev, value):
 
 
 def dnd_state():
-    _, out, _ = run(['xfconf-query', '-c', 'xfce4-notifyd', '-p', '/do-not-disturb'])
-    return out.strip() == 'true'
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        v = bus.call_sync('org.xfce.Xfconf', '/org/xfce/Xfconf', 'org.xfce.Xfconf', 'GetProperty',
+                          GLib.Variant('(ss)', ('xfce4-notifyd', '/do-not-disturb')), GLib.VariantType('(v)'),
+                          Gio.DBusCallFlags.NONE, 1500, None)
+        return v.unpack()[0] is True
+    except GLib.Error:
+        return False                       # property not set yet = off
 
 
 # ---------------- media (MPRIS) ----------------
@@ -551,6 +573,8 @@ def wifi_icon_name(sig):
 class ControlCenter(Gtk.Window):
     def __init__(self, app, start='main', anchor=None):
         super().__init__(application=app)
+        # same name/class as when it ran as its own program (cc-tray now hosts it)
+        self.set_wmclass('control-center', 'Control-center'); self.set_title('control-center')
         self.anchor = anchor
         self.app = app
         self.media = Media()
@@ -1709,7 +1733,11 @@ class App(Gtk.Application):
         self.win = None
 
     def do_command_line(self, cl):
-        args = cl.get_arguments()[1:]
+        return self.handle(cl.get_arguments()[1:])
+
+    def handle(self, args):
+        """Open/close for the given arguments (also called directly by cc-tray, which hosts
+        the Control Center in its own, always-running process so it opens at once)."""
         start = 'wifi' if '--wifi' in args else 'bt' if '--bt' in args else 'main'
         anchor = None
         for a in args:

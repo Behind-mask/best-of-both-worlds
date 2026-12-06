@@ -138,16 +138,25 @@ def to_pixbuf(img):
 _walls = {}
 
 
+def xfconf_get(channel, prop):
+    """One xfconf setting as text ('' if not set), over D-Bus: no xfconf-query process."""
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        v = bus.call_sync("org.xfce.Xfconf", "/org/xfce/Xfconf", "org.xfce.Xfconf", "GetProperty",
+                          GLib.Variant("(ss)", (channel, prop)), GLib.VariantType("(v)"),
+                          Gio.DBusCallFlags.NONE, 1000, None)
+        return str(v.unpack()[0]).strip()
+    except GLib.Error:
+        return ""
+
+
 def wallpaper(workspace, w, h):
     """(small thumbnail, blurred full-size picture) of a desktop's wallpaper."""
     monitor = Gdk.Display.get_default().get_monitor(0).get_model() or ""
     path = ""
     for key in ("monitor%s/workspace%d" % (monitor, workspace),
                 "monitor%s/workspace0" % monitor):
-        path = subprocess.run(
-            ["xfconf-query", "-c", "xfce4-desktop", "-p",
-             "/backdrop/screen0/%s/last-image" % key],
-            capture_output=True, text=True).stdout.strip()
+        path = xfconf_get("xfce4-desktop", "/backdrop/screen0/%s/last-image" % key)
         if path:
             break
     if (path, w, h) not in _walls:
