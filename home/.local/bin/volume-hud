@@ -48,7 +48,7 @@ class HUD(Gtk.Application):
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
     def do_command_line(self, cl):
-        self.activate()
+        self.activate()              # builds the popup, hidden
         args = cl.get_arguments()[1:]
         action = args[0] if args else ''
         if action == 'up':
@@ -89,8 +89,7 @@ class HUD(Gtk.Application):
                 bars.add(s); self.segs.append(s)
             box.add(bars)
             self.win.add(box)
-            self.win.show_all()
-        self.win.show_all()
+            box.show_all()           # shown only by place(), never at start-up
 
     def show_level(self):
         vol, muted = get_volume()
