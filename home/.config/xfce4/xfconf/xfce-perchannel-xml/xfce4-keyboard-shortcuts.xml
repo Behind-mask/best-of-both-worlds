@@ -57,9 +57,9 @@
       <property name="&lt;Primary&gt;&lt;Shift&gt;Escape" type="string" value="lite-system-monitor"/>
       <property name="&lt;Super&gt;v" type="string" value="xfce4-popup-clipman"/>
       <property name="&lt;Primary&gt;&lt;Super&gt;f" type="string" value="@HOME@/.local/bin/immersive-toggle"/>
-      <property name="XF86AudioRaiseVolume" type="string" value="@HOME@/.local/bin/volume-hud up"/>
-      <property name="XF86AudioLowerVolume" type="string" value="@HOME@/.local/bin/volume-hud down"/>
-      <property name="XF86AudioMute" type="string" value="@HOME@/.local/bin/volume-hud mute"/>
+      <property name="XF86AudioRaiseVolume" type="string" value="@HOME@/.local/bin/volume-key up"/>
+      <property name="XF86AudioLowerVolume" type="string" value="@HOME@/.local/bin/volume-key down"/>
+      <property name="XF86AudioMute" type="string" value="@HOME@/.local/bin/volume-key mute"/>
       <property name="&lt;Super&gt;Left" type="string" value="@HOME@/.local/bin/win-key left"/>
       <property name="&lt;Super&gt;Right" type="string" value="@HOME@/.local/bin/win-key right"/>
       <property name="&lt;Super&gt;Up" type="string" value="@HOME@/.local/bin/win-key up"/>

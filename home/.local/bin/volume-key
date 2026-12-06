@@ -1,0 +1,8 @@
+#!/bin/sh
+# Volume keys: tell the running volume popup (volume-hud) what to do. Fast: no Python start.
+# Usage: volume-key up | down | mute
+pipe="${XDG_RUNTIME_DIR:-/tmp}/volume-hud.fifo"
+if [ -p "$pipe" ]; then
+  timeout 1 sh -c 'echo "$1" > "$2"' - "$1" "$pipe" && exit 0
+fi
+exec "$(dirname "$0")/volume-hud" "$1"   # popup not running yet: start it

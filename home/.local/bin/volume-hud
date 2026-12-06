@@ -3,11 +3,12 @@
 # a segmented bar, shown in the lower middle of the screen for about 1.6 s.
 # Usage: volume-hud up | down | mute
 # Runs as one single-instance app, so quick key presses update the same box.
-import subprocess, sys
+import os, stat, subprocess, sys
 import gi
 gi.require_version('Gtk', '3.0'); gi.require_version('Gdk', '3.0')
 from gi.repository import Gtk, Gdk, GLib, Gio
 
+FIFO = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or '/tmp', 'volume-hud.fifo')
 APP_ID = 'local.bobw.VolumeHUD'
 SEGMENTS = 16
 STEP = 5          # percent per key press (same as macOS' 1/16 steps)
@@ -46,11 +47,40 @@ class HUD(Gtk.Application):
         prov = Gtk.CssProvider(); prov.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.listen_fifo()
+
+    def listen_fifo(self):
+        # The volume keys run volume-key, a tiny shell script that writes "up"/"down"/"mute"
+        # here: starting Python for every key press took ~0.6 s.
+        path = FIFO
+        try:
+            if os.path.exists(path) and not stat.S_ISFIFO(os.stat(path).st_mode):
+                os.unlink(path)
+            if not os.path.exists(path):
+                os.mkfifo(path, 0o600)
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            self.fifo_keep = os.open(path, os.O_WRONLY | os.O_NONBLOCK)   # no EOF when writers close
+        except OSError as e:
+            print('volume-hud: no key pipe:', e, file=sys.stderr)
+            return
+        GLib.io_add_watch(fd, GLib.PRIORITY_HIGH, GLib.IO_IN, self.on_fifo)
+
+    def on_fifo(self, fd, _cond):
+        try:
+            data = os.read(fd, 4096).decode(errors='ignore')
+        except BlockingIOError:
+            return True
+        for word in data.split():
+            self.do_action(word)
+        return True
 
     def do_command_line(self, cl):
-        self.activate()              # builds the popup, hidden
         args = cl.get_arguments()[1:]
-        action = args[0] if args else ''
+        self.do_action(args[0] if args else '')
+        return 0
+
+    def do_action(self, action):
+        self.activate()              # builds the popup, hidden
         if action == 'up':
             pactl('set-sink-mute', '@DEFAULT_SINK@', '0')
             pactl('set-sink-volume', '@DEFAULT_SINK@', f'+{STEP}%')
@@ -59,9 +89,8 @@ class HUD(Gtk.Application):
         elif action == 'mute':
             pactl('set-sink-mute', '@DEFAULT_SINK@', 'toggle')
         else:
-            return 0                 # started without a key: stay quiet
+            return                   # started without a key: stay quiet
         self.show_level()
-        return 0
 
     def activate(self):
         if self.win is None:

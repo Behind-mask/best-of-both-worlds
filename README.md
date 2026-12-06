@@ -45,7 +45,7 @@ All scripts are in `home/.local/bin/`.
 | `topbar-buttons-filter` | Hides the top-bar window buttons for apps that draw their own. |
 | `immersive-toggle` | Super+Ctrl+F hides a browser's toolbar, macOS full-screen style. |
 | `mac-gestures`, `win-key` | Three and four finger touchpad gestures, Task View, Alt+Tab and Windows-key snapping. Screens are in `home/.local/share/mac-gestures/`. |
-| `volume-hud` | Volume popup for the volume keys. |
+| `volume-hud`, `volume-key` | Volume popup for the volume keys (the keys run the tiny `volume-key`, which passes the press to the running popup). |
 | `dock-preview-center` | Centres dock window previews over their icon. |
 | `dock-recents` | Supplies "recent items" for the dock's right-click menu. |
 | `lite-updates`, `lite-update-tray-autohide` | Gives the updates window the right dock icon; shows the update icon only when there are updates. |
