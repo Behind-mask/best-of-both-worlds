@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Finder
+Comment=Name shown in the top bar when the desktop is selected (like macOS)
+Exec=thunar
+Icon=system-file-manager
+NoDisplay=true
+StartupWMClass=Xfdesktop
