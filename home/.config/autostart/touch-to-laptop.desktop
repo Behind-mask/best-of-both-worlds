@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Touchscreen on laptop screen
+Comment=Keeps touches on the laptop's own screen when a monitor is attached
+Exec=@HOME@/.local/bin/touch-to-laptop
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

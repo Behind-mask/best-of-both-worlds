@@ -1,0 +1,52 @@
+#!/usr/bin/python3 -I
+# Keeps the laptop's touchscreen on the laptop's own screen.
+# With a second monitor attached, X spreads the touchscreen over all screens, so a touch
+# lands on the wrong one. This maps it to the built-in screen (eDP/LVDS/DSI) at start and
+# again whenever screens are plugged, unplugged or rearranged. Sleeps between changes.
+import ctypes as C, os, select, subprocess, time
+
+X = C.CDLL('libX11.so.6')
+XR = C.CDLL('libXrandr.so.2')
+X.XOpenDisplay.restype = C.c_void_p
+X.XDefaultRootWindow.restype = C.c_ulong
+X.XDefaultRootWindow.argtypes = [C.c_void_p]
+X.XConnectionNumber.argtypes = [C.c_void_p]
+X.XPending.argtypes = [C.c_void_p]
+X.XNextEvent.argtypes = [C.c_void_p, C.c_void_p]
+XR.XRRSelectInput.argtypes = [C.c_void_p, C.c_ulong, C.c_int]
+
+dpy = C.c_void_p(X.XOpenDisplay(None))
+root = X.XDefaultRootWindow(dpy)
+XR.XRRSelectInput(dpy, root, 1)          # RRScreenChangeNotifyMask
+X.XFlush(dpy)
+fd = X.XConnectionNumber(dpy)
+ev = C.create_string_buffer(192)
+
+
+def run(*a):
+    try:
+        return subprocess.run(a, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def apply():
+    outs = [l.split()[0] for l in run('xrandr', '--query').splitlines()
+            if ' connected' in l and '+' in l]        # connected and switched on
+    builtin = next((o for o in outs if o.startswith(('eDP', 'LVDS', 'DSI'))), None)
+    if not builtin:
+        return
+    for name in run('xinput', 'list', '--name-only').splitlines():
+        if 'touchscreen' in name.lower():
+            run('xinput', 'map-to-output', name.strip(), builtin)
+
+
+apply()
+while True:
+    select.select([fd], [], [])
+    while X.XPending(dpy):
+        X.XNextEvent(dpy, ev)
+    time.sleep(0.7)                          # let a burst of screen changes settle
+    while X.XPending(dpy):
+        X.XNextEvent(dpy, ev)
+    apply()

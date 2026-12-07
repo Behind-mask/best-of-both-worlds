@@ -47,6 +47,7 @@ All scripts are in `home/.local/bin/`.
 | `mac-gestures`, `win-key` | Three and four finger touchpad gestures, Task View, Alt+Tab and Windows-key snapping. Screens are in `home/.local/share/mac-gestures/`. |
 | `volume-hud`, `volume-key` | Volume popup for the volume keys (the keys run the tiny `volume-key`, which passes the press to the popup running inside `cc-tray`). |
 | `dock-preview-center` | Centres dock window previews over their icon. |
+| `touch-to-laptop` | Keeps the touchscreen on the laptop's own screen when a monitor is attached. |
 | `dock-recents` | Supplies "recent items" for the dock's right-click menu. |
 | `lite-updates`, `lite-update-tray-autohide` | Gives the updates window the right dock icon; shows the update icon only when there are updates. |
 | `blueman-tray-blocker` | Stops a second Bluetooth icon appearing. |
