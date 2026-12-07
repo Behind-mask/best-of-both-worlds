@@ -30,6 +30,36 @@ A = lambda n: X.XInternAtom(dpy, n, 0)
 SW, SH = X.XDisplayWidth(dpy, 0), X.XDisplayHeight(dpy, 0)
 IMMERSIVE = A(b'_TOPBAR_IMMERSIVE')
 
+
+class MonInfo(ctypes.Structure):
+    _fields_ = [('name', c_ul), ('primary', c_int), ('automatic', c_int), ('noutput', c_int),
+                ('x', c_int), ('y', c_int), ('width', c_int), ('height', c_int),
+                ('mwidth', c_int), ('mheight', c_int), ('outputs', c_vp)]
+
+
+def screen_of(w):
+    """(x, y, width, height) of the screen holding the middle of window w."""
+    XR = ctypes.cdll.LoadLibrary('libXrandr.so.2')
+    XR.XRRGetMonitors.restype = ctypes.POINTER(MonInfo)
+    XR.XRRGetMonitors.argtypes = [c_vp, c_ul, c_int, ctypes.POINTER(c_int)]
+    n = c_int()
+    m = XR.XRRGetMonitors(dpy, root, 1, ctypes.byref(n))
+    mons = [(m[i].x, m[i].y, m[i].width, m[i].height) for i in range(n.value)] if m else []
+    X.XTranslateCoordinates.argtypes = [c_vp, c_ul, c_ul, c_int, c_int, ctypes.POINTER(c_int),
+                                        ctypes.POINTER(c_int), ctypes.POINTER(c_ul)]
+    X.XGetGeometry.argtypes = [c_vp, c_ul, ctypes.POINTER(c_ul)] + [ctypes.POINTER(c_int)] * 2 + \
+        [ctypes.POINTER(c_uint)] * 4
+    r, gx, gy, gw, gh, b, d = c_ul(), c_int(), c_int(), c_uint(), c_uint(), c_uint(), c_uint()
+    X.XGetGeometry(dpy, w, ctypes.byref(r), ctypes.byref(gx), ctypes.byref(gy), ctypes.byref(gw),
+                   ctypes.byref(gh), ctypes.byref(b), ctypes.byref(d))
+    x, y, c = c_int(), c_int(), c_ul()
+    X.XTranslateCoordinates(dpy, w, root, 0, 0, ctypes.byref(x), ctypes.byref(y), ctypes.byref(c))
+    cx, cy = x.value + gw.value // 2, max(y.value, 0) + gh.value // 2
+    for mon in mons:
+        if mon[0] <= cx < mon[0] + mon[2] and mon[1] <= cy < mon[1] + mon[3]:
+            return mon
+    return mons[0] if mons else (0, 0, SW, SH)
+
 # toolbar heights (tabs + address bar + bookmarks) per app, in pixels
 TOOLBAR = {'brave': 115, 'chrom': 115, 'google-chrome': 115, 'vivaldi': 115,
            'microsoft-edge': 115, 'opera': 115, 'firefox': 110}
@@ -109,15 +139,16 @@ if w:
         remember(instance_name(w), False)
     else:
         t = toolbar_height(w)
+        mx, my, mw, mh = screen_of(w)    # before un-maximizing moves it
         wm_state(w, False, A(b'_NET_WM_STATE_FULLSCREEN'))
         wm_state(w, False, MAXV, MAXH)
         X.XSync(dpy, 0)
         time.sleep(0.15)                 # let the window manager un-maximize first
-        X.XMoveResizeWindow(dpy, w, 0, -t, SW, SH + t)
+        X.XMoveResizeWindow(dpy, w, mx, my - t, mw, mh + t)
         v = (c_ul * 1)(t)
         X.XChangeProperty(dpy, w, IMMERSIVE, A(b'CARDINAL'), 32, 0, v, 1)
         X.XFlush(dpy)
         remember(instance_name(w), True)
         time.sleep(0.3)                  # some apps restore their old size late: insist once
-        X.XMoveResizeWindow(dpy, w, 0, -t, SW, SH + t)
+        X.XMoveResizeWindow(dpy, w, mx, my - t, mw, mh + t)
     X.XSync(dpy, 0)
