@@ -120,6 +120,16 @@ install_dock() {
   fi
 }
 
+install_clipman_style() {  # macOS-style card look for the Super+V clipboard menu
+  if [ -z "$SKIP_SYSTEM" ] && ! pkg-config --exists gtk+-3.0 2>/dev/null; then
+    sudo apt-get install -y gcc pkgconf libgtk-3-dev >/dev/null || true
+  fi
+  # shellcheck disable=SC2046
+  gcc -shared -fPIC -O2 -o "$STATE/clipman-style.so" "$SRC/clipman/clipman-style.c" \
+      $(pkg-config --cflags --libs gtk+-3.0 2>/dev/null) 2>/dev/null ||
+    warn "could not build the clipboard style; the clipboard keeps its plain look"
+}
+
 # Remember what was there before, once, so uninstall can put it back.
 remember() {  # path relative to $HOME
   grep -qxF -- "$1" "$STATE/files.list" 2>/dev/null && return 0
@@ -249,6 +259,7 @@ main() {
   fi
   install_themes
   [ -n "$DOCK" ] && [ -z "$SKIP_SYSTEM" ] && install_dock
+  install_clipman_style
   install_files
   write_helpers
   if [ -z "$SKIP_SYSTEM" ]; then

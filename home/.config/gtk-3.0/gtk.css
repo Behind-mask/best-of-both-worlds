@@ -78,3 +78,28 @@ plug.docklike-shelf {
 .xfce-docklike-window .menu_item .media-bar button:hover { background: rgba(255,255,255,0.20); }
 .xfce-docklike-window .menu_item .media-bar button image { color: #ffffff; }
 .xfce-docklike-window .menu_item .media-bar button:disabled image { color: rgba(255,255,255,0.35); }
+
+/* === clipboard history (Super+V): one rounded card per copied item ===
+   Classes come from clipman-style.so. GTK menu rows paint no background,
+   so each card is drawn on the row's label. */
+.clipman-menu { padding: 8px 6px; }
+.clipman-menu > menuitem.clip-entry { padding: 3px 4px; }
+.clipman-menu > menuitem.clip-entry > label {
+  min-height: 22px; padding: 6px 12px;
+  border-radius: 10px;
+  background-color: @clip_card;
+  border: 1px solid @clip_card_border;
+  color: @list_fg;
+}
+.clipman-menu > menuitem.clip-entry:hover > label,
+.clipman-menu > menuitem.clip-action:hover > label {
+  background-color: @clip_accent; border-color: @clip_accent; color: #ffffff;
+}
+.clipman-menu > separator { margin: 6px 8px; }
+/* Show full history / Clear history / Settings: plain rows, not cards */
+.clipman-menu > menuitem.clip-action { padding: 0 4px; }
+.clipman-menu > menuitem.clip-action > label {
+  min-height: 18px; padding: 4px 12px; border-radius: 8px;
+  color: alpha(@list_fg, 0.75);
+}
+/* === end clipboard history === */

@@ -53,6 +53,7 @@ All scripts are in `home/.local/bin/`.
 | `mac-power` | macOS-style "Are you sure you want to shut down / restart / log out?" with a 60 second countdown, and the power-button dialog (Shut Down, Restart, Sleep, Log Out). Used by the menu, Ctrl+Alt+Delete and Shift+Super+Q. |
 | `power-key-watch` | Opens that dialog when the power button is pressed. |
 | `mac-lock` | Locks the screen with the macOS-style lock screen (Super+L, Ctrl+Super+Q, menu). |
+| `clipman-start` | Starts the clipboard manager with a small add-on (`clipman/clipman-style.c`, built at install) so the Super+V clipboard shows each copied item as its own rounded card, macOS style. |
 | `wallpaper-settings` | "Wallpaper" in the menu: pick the desktop picture and the lock screen picture separately. |
 | `*-undo` | Each one reverses one feature. |
 

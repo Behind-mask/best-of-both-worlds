@@ -1,0 +1,6 @@
+#!/bin/sh
+# Starts Clipman with the module that gives its Super+V menu the
+# macOS-style clipboard look (see clipman/clipman-style.c).
+m="$HOME/.local/share/bobw/clipman-style.so"
+[ -f "$m" ] && export GTK_MODULES="$m${GTK_MODULES:+:$GTK_MODULES}"
+exec xfce4-clipman "$@"
