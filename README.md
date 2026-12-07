@@ -81,6 +81,8 @@ screen (through `light-locker`), like on a Mac.
 - If the new screen cannot start, the standard Linux Lite login screen appears instead.
 - If logging in ever fails: press Ctrl+Alt+F2, log in with your name and password, then run
   `sudo touch /etc/lightdm/bobw-greeter.disable && sudo systemctl restart lightdm`.
+- Optional: `sudo sh greeter/faster-wrong-password.sh` makes a wrong password shake after ~0.5 s
+  instead of ~2.3 s (login/lock screen only; `sudo` keeps its wait). `... undo` puts it back.
 - Undo: `sudo sh /usr/share/bobw-greeter/undo.sh`, and `lock-screen-undo` for the shortcuts and lock.
 
 ## Notes
