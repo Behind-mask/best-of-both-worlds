@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Network
+GenericName=Ethernet, Wi-Fi and VPN
+Comment=See and change your network connections
+Exec=@HOME@/.local/bin/network-settings
+Icon=preferences-system-network
+Categories=Settings;HardwareSettings;XFCE;
+Keywords=network;ethernet;wired;wifi;wi-fi;wireless;ip;dns;vpn;internet;
+StartupNotify=true

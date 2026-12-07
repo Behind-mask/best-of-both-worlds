@@ -1496,7 +1496,8 @@ class ControlCenter(Gtk.Window):
     # Wi-Fi
     def build_wifi(self):
         panel, self.wifi_sw, self.wifi_body = self.list_view(
-            'Wi-Fi', self.wifi_switch, 'Wi-Fi Settings…', ['nm-connection-editor'])
+            'Wi-Fi', self.wifi_switch, 'Network Settings…',
+            [os.path.expanduser('~/.local/bin/network-settings')])
         # set the real state before the switch is shown, so it doesn't slide on open
         self._wifi_sync = True; self.wifi_sw.set_active(wifi_state()[0]); self._wifi_sync = False
         return panel

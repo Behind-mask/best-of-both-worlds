@@ -56,6 +56,7 @@ All scripts are in `home/.local/bin/`.
 | `mac-lock` | Locks the screen with the macOS-style lock screen (Super+L, Ctrl+Super+Q, menu). |
 | `clipman-start` | Starts the clipboard manager with a small add-on (`clipman/clipman-style.c`, built at install) so the Super+V clipboard shows each copied item as its own rounded card, macOS style. |
 | `app-uninstall` | "Uninstall…" in the right-click menu of every app in the menu. Finds out how the app was installed (apt package, Flatpak, Snap, or an AppImage/launcher of your own, which goes to the Trash), asks first, and removes it. Parts of the desktop are refused. The menu item comes from a small add-on (`menu-uninstall/menu-uninstall.c`, built at install) that only acts inside the menu. |
+| `network-settings` | "Network" in the menu and "Network Settings…" in Control Center: macOS-style list of Ethernet, Wi-Fi and VPN with a coloured status dot; click one for its address, router, DNS, speed and an on/off switch. "Advanced…" opens the full connection editor. |
 | `wallpaper-settings` | "Wallpaper" in the menu: pick the desktop picture and the lock screen picture separately. |
 | `*-undo` | Each one reverses one feature. |
 
