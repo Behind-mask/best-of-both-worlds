@@ -227,6 +227,10 @@ EOF
 
   grep -qF "$HOOK_MARK" "$HOME/.xsessionrc" 2>/dev/null ||
     printf 'sh "$HOME/.local/share/bobw/apply.sh" || true  %s\n' "$HOOK_MARK" >>"$HOME/.xsessionrc"
+  # `kubectl edit` (and other tools that ask for an editor) open in a Mousepad window,
+  # like Notepad on Windows: save and close the window to apply.
+  grep -qF 'KUBE_EDITOR=' "$HOME/.bashrc" 2>/dev/null ||
+    printf 'export KUBE_EDITOR="mousepad --disable-server"  # kubectl edit in a window; best-of-both-worlds\n' >>"$HOME/.bashrc"
   rm -f "$STATE/uninstalling" "$STATE/remove.list"
 }
 

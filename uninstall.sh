@@ -20,6 +20,7 @@ while IFS= read -r rel; do
   esac
 done <"$STATE/files.list"
 rm -f "$HOME/.config/autostart/bobw-firstlogin.desktop"
+sed -i '/# kubectl edit in a window; best-of-both-worlds$/d' "$HOME/.bashrc" 2>/dev/null
 touch "$STATE/uninstalling"
 
 if [ -z "${BOBW_SKIP_SYSTEM:-}" ]; then

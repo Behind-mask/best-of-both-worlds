@@ -86,6 +86,9 @@ screen (through `light-locker`), like on a Mac.
   instead of ~2.3 s (login/lock screen only; `sudo` keeps its wait). `... undo` puts it back.
 - Undo: `sudo sh /usr/share/bobw-greeter/undo.sh`, and `lock-screen-undo` for the shortcuts and lock.
 
+`kubectl edit` opens in a **Mousepad** window (like Notepad on Windows): save and close it to
+apply the change. Set by one line in `~/.bashrc` (`KUBE_EDITOR`).
+
 ## Notes
 
 - `@HOME@` in the files stands for your home folder; the installer fills it in.
