@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Clipman (card look)
+Comment=Starts the clipboard manager with the macOS-style card menu
+TryExec=xfce4-clipman
+Exec=@HOME@/.local/bin/clipman-start --login
+OnlyShowIn=XFCE;
+Terminal=false

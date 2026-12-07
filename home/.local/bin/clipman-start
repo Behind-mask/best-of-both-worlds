@@ -1,6 +1,19 @@
 #!/bin/sh
 # Starts Clipman with the module that gives its Super+V menu the
 # macOS-style clipboard look (see clipman/clipman-style.c).
+# Clipman rewrites its own login entry at every start, so this has its own
+# (clipman-cards.desktop): after a short wait it replaces a plain Clipman.
+[ "$1" = --login ] && sleep 6
 m="$HOME/.local/share/bobw/clipman-style.so"
-[ -f "$m" ] && export GTK_MODULES="$m${GTK_MODULES:+:$GTK_MODULES}"
-exec xfce4-clipman "$@"
+running() { pidof xfce4-clipman; }
+if [ -f "$m" ]; then
+  for p in $(running); do
+    grep -q clipman-style "/proc/$p/maps" && exit 0   # already the card version
+    kill "$p"                                         # history is kept
+  done
+  for _ in 1 2 3 4 5 6 7 8 9 10; do running >/dev/null || break; sleep 0.5; done
+  export GTK_MODULES="$m${GTK_MODULES:+:$GTK_MODULES}"
+else
+  running >/dev/null && exit 0
+fi
+exec xfce4-clipman
