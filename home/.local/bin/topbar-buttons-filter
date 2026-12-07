@@ -9,7 +9,9 @@ the window on the other screen. With one top bar per screen this helper:
   window (or the top window there) draws its own buttons (no double buttons);
 - when the pointer moves onto a bar's buttons, makes the top maximized window of
   that screen the active one first, so a click acts on it; likewise the app menu
-  ('appmenu' plugin) shows the menu of the app on its own screen when pointed at.
+  ('appmenu' plugin) shows the menu of the app on its own screen when pointed at;
+- the app menu always shows the active app, on every bar: on the bar of the other
+  screen a label covers it with the name of that screen's own top app instead.
 
 With a single screen nothing gets activated, only the hiding is done.
 Plain Xlib (no GTK) and event-driven: it sleeps until windows, the active window,
@@ -85,7 +87,7 @@ TYPE_NORMAL, MOTIF = A(b'_NET_WM_WINDOW_TYPE_NORMAL'), A(b'_MOTIF_WM_HINTS')
 ROOT_ATOMS = (ACTIVE, STACKING, CUR_DESK)
 WIN_ATOMS = (WM_STATE, WM_DESK, MOTIF)
 ENTER, STRUCTURE, PROPERTY = 1 << 4, 1 << 17, 1 << 22       # Enter/StructureNotify/PropertyChange masks
-ENTER_NOTIFY, DESTROY_NOTIFY, CONFIGURE_NOTIFY, PROPERTY_NOTIFY = 7, 17, 22, 28
+ENTER_NOTIFY, EXPOSE, DESTROY_NOTIFY, CONFIGURE_NOTIFY, PROPERTY_NOTIFY = 7, 12, 17, 22, 28
 
 
 def prop(w, atom, n):
@@ -211,18 +213,224 @@ def scan():
         g = geometry(w)
         if not g:
             continue
-        s = res.setdefault(center_mon(g), {'top': 0, 'max': 0})
+        s = res.setdefault(center_mon(g), {'top': 0, 'max': 0, 'all': set()})
+        s['all'].add(w)
         s['top'] = w                                   # later in the list = higher up
         if MAX_V in st and MAX_H in st:
             s['max'] = top_max_all = w
     return res
 
 
+# --- app name label: the app menu always shows the ACTIVE app, on every bar. On the bar of a
+# screen the active app is not on, a label covers it with the name of that screen's own top app.
+
+class Attr(ctypes.Structure):
+    _fields_ = [('x', c_int), ('y', c_int), ('width', c_int), ('height', c_int),
+                ('border_width', c_int), ('depth', c_int), ('visual', c_vp), ('root', c_ul),
+                ('c_class', c_int), ('bit_gravity', c_int), ('win_gravity', c_int), ('backing_store', c_int),
+                ('backing_planes', c_ul), ('backing_pixel', c_ul), ('save_under', c_int),
+                ('colormap', c_ul), ('map_installed', c_int), ('map_state', c_int),
+                ('all_event_masks', c_long), ('your_event_mask', c_long),
+                ('do_not_propagate_mask', c_long), ('override_redirect', c_int), ('screen', c_vp)]
+
+
+class SetAttr(ctypes.Structure):
+    _fields_ = [('background_pixmap', c_ul), ('background_pixel', c_ul), ('border_pixmap', c_ul),
+                ('border_pixel', c_ul), ('bit_gravity', c_int), ('win_gravity', c_int),
+                ('backing_store', c_int), ('backing_planes', c_ul), ('backing_pixel', c_ul),
+                ('save_under', c_int), ('event_mask', c_long), ('do_not_propagate_mask', c_long),
+                ('override_redirect', c_int), ('colormap', c_ul), ('cursor', c_ul)]
+
+
+class ClassHint(ctypes.Structure):
+    _fields_ = [('res_name', ctypes.c_char_p), ('res_class', ctypes.c_char_p)]
+
+
+class XftFont(ctypes.Structure):
+    _fields_ = [('ascent', c_int), ('descent', c_int), ('height', c_int), ('max_advance_width', c_int)]
+
+
+class RenderColor(ctypes.Structure):
+    _fields_ = [('red', ctypes.c_ushort), ('green', ctypes.c_ushort), ('blue', ctypes.c_ushort),
+                ('alpha', ctypes.c_ushort)]
+
+
+class XftColor(ctypes.Structure):
+    _fields_ = [('pixel', c_ul), ('color', RenderColor)]
+
+
+x11.XGetWindowAttributes.argtypes = [c_vp, c_ul, ctypes.POINTER(Attr)]
+x11.XCreateWindow.restype = c_ul
+x11.XCreateWindow.argtypes = [c_vp, c_ul, c_int, c_int, c_uint, c_uint, c_uint, c_int, c_uint, c_vp,
+                              c_ul, ctypes.POINTER(SetAttr)]
+x11.XMapRaised.argtypes = [c_vp, c_ul]
+x11.XUnmapWindow.argtypes = [c_vp, c_ul]
+x11.XClearWindow.argtypes = [c_vp, c_ul]
+x11.XResizeWindow.argtypes = [c_vp, c_ul, c_uint, c_uint]
+x11.XGetClassHint.argtypes = [c_vp, c_ul, ctypes.POINTER(ClassHint)]
+xft = ctypes.CDLL('libXft.so.2')
+xft.XftFontOpenName.restype = ctypes.POINTER(XftFont)
+xft.XftFontOpenName.argtypes = [c_vp, c_int, ctypes.c_char_p]
+xft.XftDrawCreate.restype = c_vp
+xft.XftDrawCreate.argtypes = [c_vp, c_ul, c_vp, c_ul]
+xft.XftColorAllocValue.argtypes = [c_vp, c_vp, c_ul, ctypes.POINTER(RenderColor), ctypes.POINTER(XftColor)]
+xft.XftDrawStringUtf8.argtypes = [c_vp, ctypes.POINTER(XftColor), ctypes.POINTER(XftFont), c_int, c_int,
+                                  ctypes.c_char_p, c_int]
+FONT = None
+BAR_BG = 0xFF222227           # the top bar's colour (opaque)
+TEXT = RenderColor(0xE0E0, 0xE0E0, 0xE0E0, 0xFFFF)
+labels = {}                   # menu slot -> {'win', 'draw', 'color', 'name', 'shown'}
+label_win = {}                # label window -> its menu slot
+_names = None
+
+
+x11.XQueryTree.argtypes = [c_vp, c_ul, ctypes.POINTER(c_ul), ctypes.POINTER(c_ul),
+                           ctypes.POINTER(ctypes.POINTER(c_ul)), ctypes.POINTER(c_uint)]
+
+
+def children(w):
+    r, p = c_ul(), c_ul()
+    kids, n = ctypes.POINTER(c_ul)(), c_uint()
+    if not x11.XQueryTree(dpy, w, ctypes.byref(r), ctypes.byref(p), ctypes.byref(kids), ctypes.byref(n)):
+        return []
+    out = [kids[i] for i in range(n.value)]
+    if kids:
+        x11.XFree(kids)
+    return out
+
+
+def app_names():
+    """{lowercase WM class or desktop file name: app name} from the installed .desktop files."""
+    out = {}
+    dirs = [os.path.expanduser('~/.local/share/applications')]
+    dirs += [os.path.join(d, 'applications') for d in
+             os.environ.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share').split(':')]
+    for d in reversed(dirs):              # the user's own files win
+        try:
+            files = os.listdir(d)
+        except OSError:
+            continue
+        for fn in files:
+            if not fn.endswith('.desktop'):
+                continue
+            name, wmc, sect = None, None, None
+            try:
+                with open(os.path.join(d, fn), encoding='utf-8', errors='replace') as f:
+                    for line in f:
+                        line = line.strip()
+                        if line.startswith('['):
+                            sect = line
+                        elif sect == '[Desktop Entry]':
+                            if line.startswith('Name=') and name is None:
+                                name = line[5:]
+                            elif line.startswith('StartupWMClass='):
+                                wmc = line[15:]
+            except OSError:
+                continue
+            if name:
+                out[fn[:-8].lower()] = name
+                if wmc:
+                    out[wmc.lower()] = name
+    return out
+
+
+def app_name(w):
+    global _names
+    if _names is None:
+        _names = app_names()
+    ch = ClassHint()
+    if not x11.XGetClassHint(dpy, w, ctypes.byref(ch)):
+        return ''
+    for k in (ch.res_class, ch.res_name):
+        k = (k or b'').decode('utf-8', 'replace')
+        if k.lower() in _names:
+            return _names[k.lower()]
+    k = (ch.res_class or ch.res_name or b'').decode('utf-8', 'replace')
+    return k.rsplit('.', 1)[-1].replace('-', ' ').title() if k else ''
+
+
+def draw_label(slot):
+    lb = labels.get(slot)
+    if not lb or not lb['shown']:
+        return
+    x11.XClearWindow(dpy, lb['win'])
+    if lb['name'] and FONT:
+        h = lb['size'][1]
+        f = FONT.contents
+        y = (h + f.ascent - f.descent) // 2
+        txt = lb['name'].encode('utf-8')
+        xft.XftDrawStringUtf8(lb['draw'], ctypes.byref(lb['color']), FONT, 10, y, txt, len(txt))
+    x11.XFlush(dpy)
+
+
+def set_label(slot, name):
+    """Show name over the menu slot (None: no label, the real menu shows)."""
+    global FONT
+    lb = labels.get(slot)
+    if name is None:
+        if lb and lb['shown']:
+            x11.XUnmapWindow(dpy, lb['win'])
+            lb['shown'] = False
+        return
+    a = Attr()
+    if not x11.XGetWindowAttributes(dpy, slot, ctypes.byref(a)):
+        return
+    if lb and lb['parent'] not in children(slot):
+        label_win.pop(lb['win'], None)              # the menu plugin was replaced
+        lb = labels.pop(slot)
+    if not lb:
+        # inside the menu plugin's own window: the panel's slot itself manages its children
+        parent = next((c for c in children(slot) if c not in label_win), 0)
+        if not parent:
+            return
+        sa = SetAttr()
+        sa.background_pixel, sa.border_pixel, sa.colormap = BAR_BG, 0, a.colormap
+        sa.event_mask = ENTER | (1 << 15)              # pointer entering, Expose
+        win = x11.XCreateWindow(dpy, parent, 0, 0, max(a.width, 1), max(a.height, 1), 0, a.depth, 1,
+                                a.visual, (1 << 1) | (1 << 3) | (1 << 11) | (1 << 13), ctypes.byref(sa))
+        if not win:
+            return
+        if FONT is None:
+            FONT = xft.XftFontOpenName(dpy, 0, b'Roboto:bold:pixelsize=16') or False
+        color = XftColor()
+        xft.XftColorAllocValue(dpy, a.visual, a.colormap, ctypes.byref(TEXT), ctypes.byref(color))
+        lb = labels[slot] = {'win': win, 'draw': xft.XftDrawCreate(dpy, win, a.visual, a.colormap),
+                             'color': color, 'name': None, 'shown': False, 'size': (a.width, a.height),
+                             'parent': parent}
+        label_win[win] = slot
+    if lb['size'] != (a.width, a.height):
+        x11.XResizeWindow(dpy, lb['win'], max(a.width, 1), max(a.height, 1))
+        lb['size'] = (a.width, a.height)
+    if not lb['shown']:
+        x11.XMapRaised(dpy, lb['win'])
+        lb['shown'] = True
+    if lb['name'] != name:
+        lb['name'] = name
+    draw_label(slot)
+
+
+def forget_labels():
+    """The panel went away, and our labels inside it with it."""
+    labels.clear()
+    label_win.clear()
+
+
 def apply():
     global scr
     scr = scan()
+    act = (prop(root, ACTIVE, 1) or [0])[0]
+    act_mon = None
+    for m, s in scr.items():
+        if act and act in s['all']:
+            act_mon = m
     for w, kind in slots.items():
-        if kind != 'buttons':
+        if kind == 'menu':
+            mon = slot_mon.get(w, 0)
+            if act_mon is None or mon == act_mon or len(MONS) < 2:
+                set_label(w, None)
+            else:
+                top = scr.get(mon, {}).get('top', 0)
+                set_label(w, app_name(top) if top else '')
             continue
         s = scr.get(slot_mon.get(w, 0), {})
         mx, top = s.get('max', 0), s.get('top', 0)
@@ -263,7 +471,8 @@ def entered(slot, when):
 
 def look_for_slots():
     """(Re)find the slots and their screens; listen for the pointer entering and removal."""
-    global slots
+    global slots, _names
+    _names = None                   # apps may have been installed meanwhile
     found = find_slots()
     for w in found:
         if w not in slots:
@@ -325,14 +534,21 @@ while True:
             changed = True              # a window moved, maybe to the other screen
         elif etype == ENTER_NOTIFY:
             win, t = struct.unpack_from('L', ev.raw, 32)[0], struct.unpack_from('L', ev.raw, 56)[0]
+            if win in label_win:
+                win = label_win[win]
             if win in slots:
                 enter = (win, t)
+        elif etype == EXPOSE:
+            win = struct.unpack_from('L', ev.raw, 32)[0]
+            if win in label_win:
+                draw_label(label_win[win])
         elif etype == DESTROY_NOTIFY:
             win = struct.unpack_from('L', ev.raw, 40)[0]
             if win in slots:
                 # panel restarting: its new slots may even reuse these window ids
                 want = max(want, len(slots))
                 slots, hidden = {}, {}
+                forget_labels()
                 search_until = time.monotonic() + 30
             watched.discard(win)
         elif etype == RR_BASE:          # screens added, removed or moved
