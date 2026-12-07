@@ -387,11 +387,32 @@ def watch_immersive():
         X.XFlush(dpy)
 
 
-def animate(bar, win, op_from, op_to, st_to, ms, moves=()):
+def settle(bar, top, limit=0.1):
+    """Wait (at most `limit` s) until the maximized windows on bar's screen have moved to
+    `top`. Heavy apps (browsers, Electron) shrink first and move a little later."""
+    cur = (prop_list(root, NET_CUR_DESK) or [0])[0]
+    wins = []
+    for w in prop_list(root, NET_CLIENT_LIST):
+        st = prop_list(w, NET_WM_STATE)
+        if MAX_V in st and HIDDEN not in st and not prop_list(w, IMMERSIVE) and \
+                (prop_list(w, NET_WM_DESK) or [cur])[0] in (cur, 0xFFFFFFFF) and bar.owns(w):
+            wins.append(w)
+    t0 = time.monotonic()
+    while wins and time.monotonic() - t0 < limit:
+        wins = [w for w in wins if abs_y(w) < top]
+        time.sleep(0.005)
+
+
+def animate(bar, win, op_from, op_to, st_to, ms, moves=(), strut_last=False):
     """Maximized apps step once (via the reserved strip); immersive windows SLIDE
-    (moving a window is cheap, it isn't redrawn); the bar fades."""
-    bar.set_strut(st_to)
+    (moving a window is cheap, it isn't redrawn); the bar fades. The bar is never
+    fading while a maximized app jumps: showing, apps step down first (bar still
+    invisible); hiding (strut_last), the bar fades out first and then apps step up."""
     my = bar.mon[1]
+    if not strut_last:
+        bar.set_strut(st_to)
+        if st_to:
+            settle(bar, my + st_to)
     moves = [(w, abs_y(w), my + y1) for w, y1 in moves]
     t0 = time.monotonic()
     while True:
@@ -403,8 +424,10 @@ def animate(bar, win, op_from, op_to, st_to, ms, moves=()):
             X.XMoveWindow(dpy, w, bar.mon[0], int(round(y0 + (y1 - y0) * e)))
         X.XFlush(dpy)
         if t >= 1.0:
-            return
-        time.sleep(1 / 120)
+            break
+        time.sleep(1 / 60)                         # one step per screen refresh
+    if strut_last:
+        bar.set_strut(st_to)
 
 
 def restore(*_):
@@ -486,7 +509,8 @@ def step(b):
         b.hold = bool(keep)
         b.hold_since = None
         animate(b, b.win, 1.0, 0.0, 0, HIDE_MS,
-                [(w, 0) for w, t in keep] + [(w, -t) for w, t in imm if (w, t) not in keep])
+                [(w, 0) for w, t in keep] + [(w, -t) for w, t in imm if (w, t) not in keep],
+                strut_last=True)
     elif b.hold and not b.shown:
         # toolbar is down without the bar: tuck it away once the pointer leaves it
         imm = immersive_windows(b)
