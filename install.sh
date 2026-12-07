@@ -55,11 +55,15 @@ install_packages() {
     xfce4-windowck-plugin xfce4-clipman xfce4-datetime-plugin xfce4-power-manager-plugins
     xfce4-screenshooter blueman network-manager-gnome python3-gi python3-gi-cairo python3-cairo
     python3-pil gir1.2-gtk-3.0 gir1.2-wnck-3.0 gir1.2-nm-1.0 libinput10 acl x11-utils
-    pulseaudio-utils sound-theme-freedesktop curl light-locker gir1.2-lightdm-1)
+    pulseaudio-utils sound-theme-freedesktop curl light-locker gir1.2-lightdm-1
+    gnome-software gnome-software-plugin-flatpak flatpak)   # the app store
   [ -n "$(find /usr/lib -name libwhiskermenu.so -print -quit 2>/dev/null)" ] ||
     pkgs+=(xfce4-whiskermenu-plugin)
   sudo apt-get update || warn "could not refresh the package list"
   sudo apt-get install -y "${pkgs[@]}" || die "package install failed; nothing of yours was changed"
+  # Flathub: the big catalogue of desktop apps, shown in the app store next to Ubuntu's.
+  sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo ||
+    warn "could not add Flathub; the app store shows Ubuntu's apps only"
 }
 
 # Downloads a theme at the exact version this desktop was built with.
@@ -120,7 +124,7 @@ install_dock() {
   fi
 }
 
-install_clipman_style() {  # macOS-style card look for the Super+V clipboard menu
+build_gtk_addons() {  # small add-ons: clipboard card look, menu Uninstall option
   if [ -z "$SKIP_SYSTEM" ] && ! pkg-config --exists gtk+-3.0 2>/dev/null; then
     sudo apt-get install -y gcc pkgconf libgtk-3-dev >/dev/null || true
   fi
@@ -128,6 +132,11 @@ install_clipman_style() {  # macOS-style card look for the Super+V clipboard men
   gcc -shared -fPIC -O2 -o "$STATE/clipman-style.so" "$SRC/clipman/clipman-style.c" \
       $(pkg-config --cflags --libs gtk+-3.0 2>/dev/null) 2>/dev/null ||
     warn "could not build the clipboard style; the clipboard keeps its plain look"
+  # "Uninstall…" in the right-click menu of apps in the menu (see menu-uninstall/).
+  # shellcheck disable=SC2046
+  gcc -shared -fPIC -O2 -o "$STATE/menu-uninstall.so" "$SRC/menu-uninstall/menu-uninstall.c" \
+      $(pkg-config --cflags --libs gtk+-3.0 2>/dev/null) 2>/dev/null ||
+    warn "could not build the menu's Uninstall option"
 }
 
 # Remember what was there before, once, so uninstall can put it back.
@@ -172,6 +181,9 @@ install_files() {
   remember $rel
   put "$SRC/wallpaper/cassie-boca-gFyy2Po7T-k-unsplash.jpg" "$HOME/$rel"
   chmod +x "$HOME"/.local/bin/* "$HOME/.local/share/mac-gestures/setup.sh" 2>/dev/null
+  # Without the menu add-on, don't ask apps to load it.
+  [ -f "$STATE/menu-uninstall.so" ] ||
+    sed -i "s|:$STATE/menu-uninstall.so||" "$STATE/pending/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml"
 }
 
 write_helpers() {
@@ -263,7 +275,7 @@ main() {
   fi
   install_themes
   [ -n "$DOCK" ] && [ -z "$SKIP_SYSTEM" ] && install_dock
-  install_clipman_style
+  build_gtk_addons
   install_files
   write_helpers
   if [ -z "$SKIP_SYSTEM" ]; then

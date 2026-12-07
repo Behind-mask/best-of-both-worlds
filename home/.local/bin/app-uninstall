@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+# Uninstalls an app, macOS style: "Are you sure you want to uninstall "Name"?"
+#   app-uninstall --app "App Name"          what the menu's "Uninstall…" runs
+#   app-uninstall --desktop /path/app.desktop
+#   app-uninstall --check ...                only print what it would do (for testing)
+# Works out how the app was installed: a .deb package (apt), Flatpak, Snap, or a
+# launcher you added yourself (e.g. an AppImage, which is moved to the Trash).
+# Parts of the desktop and anything apt would take other system parts with
+# are refused. Your settings in your home folder are kept, as on macOS.
+import os
+import re
+import subprocess
+import sys
+
+import warnings
+
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+warnings.filterwarnings('ignore', category=DeprecationWarning)
+
+HOME = os.path.expanduser('~')
+USER_APPS = os.path.join(HOME, '.local/share/applications')
+
+# Removing any of these would break the desktop (or this one).
+PROTECTED = re.compile(r'''^(
+  xfce4 | xfce4-(panel|session|settings|notifyd|clipman|appmenu-plugin|docklike-plugin
+        |whiskermenu.*|windowck-plugin|datetime-plugin|power-manager.*|pulseaudio-plugin)
+  | xfwm4 | xfdesktop4 | xfconf | libxfce.* | thunar | exo-utils | garcon.*
+  | lightdm.* | light-locker | lite-(desktop|themes|software.*|patch|upgrade.*|welcome)
+  | linuxlite.* | ubuntu-.* | network-manager.* | blueman | sudo | polkit.* | pkexec
+  | policykit-1.* | apt | dpkg | systemd.* | linux-(image|generic|headers|modules|firmware).*
+  | grub.* | xorg | xserver-xorg-core | dbus.* | libc6 | bash | coreutils | python3 | python3-gi.*
+  | gir1\.2-(gtk|glib|gdk|wnck|nm).* | pulseaudio.* | pipewire.* | wireplumber
+  | gnome-software.* | flatpak | snapd | packagekit.* | appmenu-.* | curl
+)$''', re.X)
+
+CSS = """
+window.mac-alert { background: transparent; }
+.alert {
+  background-color: @bg; border-radius: 12px; padding: 20px 16px 16px 16px;
+  border: 1px solid @edge; color: @fg; box-shadow: 0 8px 30px rgba(0,0,0,0.35); margin: 24px;
+}
+.alert .title { font-weight: 700; font-size: 13px; color: @fg; }
+.alert .message { font-size: 11px; color: @fg; }
+.alert button {
+  background-image: none; background-color: @btn; color: @fg;
+  border: none; border-radius: 6px; box-shadow: 0 0.5px 1px rgba(0,0,0,0.25);
+  min-height: 26px; padding: 0 8px; font-size: 13px; outline: none;
+  text-shadow: none; -gtk-icon-shadow: none;
+}
+.alert button label { color: @fg; }
+.alert button:hover { background-color: @btnhover; }
+.alert button:active { background-color: @btnactive; }
+.alert button:focus:not(.primary) { box-shadow: 0 0 0 3px rgba(10,122,255,0.45); }
+.alert button.primary { background-color: #0a7aff; }
+.alert button.primary label { color: #ffffff; }
+.alert button.primary:hover { background-color: #2b8bff; }
+.alert button.primary:active { background-color: #0063d1; }
+.alert spinner { color: @fg; }
+"""
+
+PALETTE = {
+    True: dict(bg='rgba(44,44,46,0.97)', fg='#ffffff', edge='rgba(255,255,255,0.12)',
+               btn='rgba(255,255,255,0.16)', btnhover='rgba(255,255,255,0.22)',
+               btnactive='rgba(255,255,255,0.28)'),
+    False: dict(bg='rgba(242,242,242,0.98)', fg='#1d1d1f', edge='rgba(0,0,0,0.10)',
+                btn='#ffffff', btnhover='#f6f6f6', btnactive='#e2e2e2'),
+}
+
+
+# ------------------------------------------------------------------ finding the app
+def find_app(name):
+    """The launcher the menu shows as `name` (its Name, or its GenericName)."""
+    hits = []
+    for a in Gio.AppInfo.get_all():
+        if not hasattr(a, 'get_filename'):
+            continue
+        if name in (a.get_name(), a.get_display_name(), a.get_generic_name()):
+            hits.append(a)
+    hits.sort(key=lambda a: not a.should_show())
+    return hits[0] if hits else None
+
+
+def system_copy(app):
+    """A launcher in ~/.local/share/applications may only change a system one:
+    then the system one says what is installed."""
+    path = app.get_filename()
+    if not path.startswith(USER_APPS + '/'):
+        return path
+    rel = os.path.relpath(path, USER_APPS)
+    for d in GLib.get_system_data_dirs():
+        p = os.path.join(d, 'applications', rel)
+        if os.path.isfile(p):
+            return p
+    return path
+
+
+def dpkg_owner(path):
+    for p in dict.fromkeys([path, os.path.realpath(path)]):
+        r = subprocess.run(['dpkg-query', '-S', p], capture_output=True, text=True)
+        for line in r.stdout.splitlines():
+            pkgs, _, f = line.rpartition(': ')
+            if f == p and not pkgs.startswith('diversion'):
+                return pkgs.split(', ')[0].split(':')[0]
+    return None
+
+
+def apt_removals(pkg):
+    """What `apt-get remove pkg` would take away, or (None, reason)."""
+    r = subprocess.run(['apt-get', '-s', 'remove', pkg], capture_output=True, text=True,
+                       env=dict(os.environ, LC_ALL='C'))
+    if r.returncode:
+        return None, (r.stderr.strip().splitlines() or ['apt could not work out the removal'])[-1]
+    return re.findall(r'^Remv (\S+)', r.stdout, re.M), None
+
+
+def is_core(pkg):
+    if PROTECTED.match(pkg):
+        return True
+    r = subprocess.run(['dpkg-query', '-W', '-f', '${Essential} ${Priority}', pkg],
+                       capture_output=True, text=True)
+    return r.stdout.split()[:1] == ['yes'] or r.stdout.split()[-1:] in (['required'], ['important'])
+
+
+def program(app):
+    """The full path of the program a launcher starts."""
+    try:
+        argv = GLib.shell_parse_argv(app.get_string('Exec') or '')[1]
+    except GLib.Error:
+        return None
+    argv = [a for a in argv if a != 'env' and '=' not in a]
+    p = argv and GLib.find_program_in_path(os.path.expanduser(argv[0]))
+    return os.path.realpath(p) if p else None
+
+
+def exec_file(app):
+    """The program a launcher starts, if it is a file in your home folder."""
+    try:
+        argv = GLib.shell_parse_argv(app.get_string('Exec') or '')[1]
+    except GLib.Error:
+        return None
+    for a in argv:
+        if a == 'env' or '=' in a:
+            continue
+        p = os.path.expanduser(a)
+        return p if p.startswith(HOME + '/') and os.path.isfile(p) else None
+    return None
+
+
+def plan(app):
+    """dict(kind, cmd, extra, blocked, what) describing how to uninstall."""
+    name = app.get_display_name()
+    path = system_copy(app)
+    kf = GLib.KeyFile()
+    try:
+        kf.load_from_file(path, GLib.KeyFileFlags.NONE)
+    except GLib.Error:
+        pass
+
+    def key(k):
+        try:
+            return kf.get_string('Desktop Entry', k)
+        except GLib.Error:
+            return None
+
+    fp = key('X-Flatpak')
+    if fp:
+        where = '--user' if path.startswith(HOME) else '--system'
+        return dict(kind='flatpak', what=fp, extra=[], blocked=None,
+                    cmd=['flatpak', 'uninstall', where, '-y', '--noninteractive', fp])
+    snap = key('X-SnapInstanceName') or ('/snapd/' in path and key('X-SnapAppName'))
+    if snap:
+        return dict(kind='snap', what=snap, extra=[], blocked=None,
+                    cmd=['pkexec', 'snap', 'remove', snap])
+
+    pkg = dpkg_owner(path)
+    if not pkg and not path.startswith(HOME + '/'):
+        prog = program(app)   # a hand-made launcher for a packaged program
+        pkg = prog and dpkg_owner(prog)
+    if pkg:
+        removals, err = apt_removals(pkg)
+        if removals is None:
+            return dict(kind='deb', what=pkg, extra=[], cmd=None, blocked=err)
+        core = [p for p in removals if is_core(p)]
+        if core:
+            why = (f'“{name}” is part of the desktop and is needed to keep it working.'
+                   if pkg in core else
+                   f'Uninstalling it would also remove parts the desktop needs: {", ".join(core[:6])}.')
+            return dict(kind='deb', what=pkg, extra=[], cmd=None, blocked=why)
+        return dict(kind='deb', what=pkg, blocked=None,
+                    extra=[p for p in removals if p != pkg],
+                    cmd=['pkexec', 'env', 'DEBIAN_FRONTEND=noninteractive',
+                         'apt-get', 'remove', '-y', pkg])
+
+    # Not from a package: a launcher you made (AppImage, a program in your home folder).
+    if path.startswith(HOME + '/'):
+        files = [path]
+        prog = exec_file(app)
+        if prog and (prog.lower().endswith('.appimage') or prog.startswith(HOME + '/Applications/')):
+            files.append(prog)
+        return dict(kind='home', what=path, extra=[os.path.basename(f) for f in files[1:]],
+                    blocked=None, cmd=['gio', 'trash', '--'] + files)
+    return dict(kind='unknown', what=path, extra=[], cmd=None,
+                blocked=f'Could not find out how “{name}” was installed.')
+
+
+def friendly_error(text):
+    if 'Could not get lock' in text or 'is held by process' in text:
+        return 'Another install or update is running. Try again when it has finished.'
+    lines = [l for l in text.strip().splitlines() if l.strip()]
+    return lines[-1] if lines else 'Something went wrong.'
+
+
+# ------------------------------------------------------------------ the dialog
+class Alert:
+    def __init__(self, app, p):
+        self.app, self.p, self.proc = app, p, None
+        css = CSS
+        dark = 'dark' in (Gtk.Settings.get_default().get_property('gtk-theme-name') or '').lower()
+        for k, v in PALETTE[dark].items():
+            css = f'@define-color {k} {v};\n' + css
+        prov = Gtk.CssProvider()
+        prov.load_from_data(css.encode())
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        win = self.win = Gtk.Window(title='Uninstall')
+        win.get_style_context().add_class('mac-alert')
+        vis = win.get_screen().get_rgba_visual()
+        if vis:
+            win.set_visual(vis)
+        win.set_app_paintable(True)
+        win.set_decorated(False)
+        win.set_resizable(False)
+        win.set_keep_above(True)
+        win.set_skip_taskbar_hint(True)
+        win.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+        win.set_position(Gtk.WindowPosition.CENTER_ALWAYS)
+        win.connect('key-press-event', self.on_key)
+        win.connect('delete-event', lambda *_: self.quit() or True)
+
+        box = self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.get_style_context().add_class('alert')
+        box.set_size_request(280, -1)
+        icon = Gtk.Image.new_from_gicon(app.get_icon() or Gio.ThemedIcon.new('application-x-executable'),
+                                        Gtk.IconSize.DIALOG)
+        icon.set_pixel_size(64)
+        box.pack_start(icon, False, False, 0)
+        self.title = self.label('title', 14)
+        self.msg = self.label('message', 8)
+        self.spinner = Gtk.Spinner(margin_top=14, no_show_all=True)
+        box.pack_start(self.spinner, False, False, 0)
+        self.buttons = Gtk.Box(spacing=8, homogeneous=True, margin_top=18)
+        box.pack_start(self.buttons, False, False, 0)
+        win.add(box)
+
+        name = app.get_display_name()
+        if p['blocked']:
+            self.say(f'“{name}” can’t be uninstalled', p['blocked'], [('OK', self.quit, True)])
+        else:
+            msg = {'home': 'It will be moved to the Trash.',
+                   'flatpak': 'It will be removed from this computer.',
+                   'snap': 'It will be removed from this computer.',
+                   'deb': 'It will be removed from this computer.'}[p['kind']]
+            if p['extra']:
+                more = ', '.join(p['extra'][:8]) + (' and more' if len(p['extra']) > 8 else '')
+                msg += f' These go with it: {more}.'
+            msg += ' Your documents and its settings are kept.'
+            self.say(f'Are you sure you want to uninstall “{name}”?', msg,
+                     [('Cancel', self.quit, False), ('Uninstall', self.start, True)])
+        win.show_all()
+        win.present_with_time(Gtk.get_current_event_time() or Gdk.CURRENT_TIME)
+
+    def label(self, cls, top):
+        lb = Gtk.Label(wrap=True, max_width_chars=36, justify=Gtk.Justification.CENTER, margin_top=top)
+        lb.get_style_context().add_class(cls)
+        self.box.pack_start(lb, False, False, 0)
+        return lb
+
+    def say(self, title, msg, buttons):
+        self.title.set_text(title)
+        self.msg.set_text(msg)
+        self.msg.set_visible(bool(msg))
+        for c in self.buttons.get_children():
+            c.destroy()
+        self.default = None
+        for text, fn, primary in buttons:
+            b = Gtk.Button.new_with_label(text)
+            b.connect('clicked', lambda _b, f=fn: f())
+            if primary:
+                b.get_style_context().add_class('primary')
+                self.default = b
+            self.buttons.pack_start(b, True, True, 0)
+            b.show()
+        self.buttons.set_visible(bool(buttons))
+        if self.default:
+            self.default.grab_focus()
+
+    def on_key(self, _w, ev):
+        if ev.keyval == Gdk.KEY_Escape and not self.proc:
+            self.quit()
+        elif ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and self.default:
+            self.default.clicked()
+        else:
+            return False
+        return True
+
+    def start(self):
+        name = self.app.get_display_name()
+        self.say(f'Uninstalling “{name}”…', '', [])
+        self.spinner.show()
+        self.spinner.start()
+        flags = (Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE)
+        try:
+            self.proc = Gio.Subprocess.new(self.p['cmd'], flags)
+        except GLib.Error as e:
+            return self.failed(e.message)
+        self.proc.communicate_utf8_async(None, None, self.done)
+
+    def done(self, proc, res):
+        _ok, _out, err = proc.communicate_utf8_finish(res)
+        self.spinner.stop()
+        self.spinner.hide()
+        code = proc.get_exit_status() if proc.get_if_exited() else 1
+        self.proc = None
+        name = self.app.get_display_name()
+        if code == 0:
+            subprocess.Popen(['notify-send', '-i', 'user-trash-full', 'App uninstalled',
+                              f'“{name}” was uninstalled.'])
+            self.quit()
+        elif self.p['cmd'][0] == 'pkexec' and code in (126, 127):
+            self.quit()   # password window cancelled
+        else:
+            self.failed(friendly_error(err or ''))
+
+    def failed(self, why):
+        self.spinner.hide()
+        self.say(f'“{self.app.get_display_name()}” was not uninstalled', why, [('OK', self.quit, True)])
+
+    def quit(self):
+        Gtk.main_quit()
+
+
+def main():
+    args = sys.argv[1:]
+    check = '--check' in args
+    args = [a for a in args if a != '--check']
+    app = None
+    if len(args) == 2 and args[0] == '--app':
+        app = find_app(args[1])
+    elif len(args) == 2 and args[0] == '--desktop' and os.path.isfile(args[1]):
+        app = Gio.DesktopAppInfo.new_from_filename(args[1])
+    else:
+        print(__doc__ or 'usage: app-uninstall [--check] --app NAME | --desktop FILE', file=sys.stderr)
+        return 2
+    if not app:
+        print('app-uninstall: no app called', args[1], file=sys.stderr)
+        return 1
+    p = plan(app)
+    if check:
+        print(f'{app.get_display_name()} ({app.get_filename()})')
+        for k in ('kind', 'what', 'extra', 'blocked', 'cmd'):
+            print(f'  {k}: {p[k]}')
+        return 0
+    Alert(app, p)
+    Gtk.main()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

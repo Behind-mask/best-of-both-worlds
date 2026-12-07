@@ -2,7 +2,7 @@
 
 A macOS look with the good bits of Windows, for Linux Lite 8.2 (Xfce 4.20, X11).
 Top bar with global menu, glassy dock with live previews, Control Center, notification banners,
-touchpad gestures, window snapping, Task View, light/dark mode, and a macOS-style login screen,
+touchpad gestures, window snapping, an app store (GNOME Software with Flathub), "Uninstall…" in the menu, Task View, light/dark mode, and a macOS-style login screen,
 lock screen and shut down dialogs.
 
 ## Install (one command)
@@ -55,6 +55,7 @@ All scripts are in `home/.local/bin/`.
 | `power-key-watch` | Opens that dialog when the power button is pressed. |
 | `mac-lock` | Locks the screen with the macOS-style lock screen (Super+L, Ctrl+Super+Q, menu). |
 | `clipman-start` | Starts the clipboard manager with a small add-on (`clipman/clipman-style.c`, built at install) so the Super+V clipboard shows each copied item as its own rounded card, macOS style. |
+| `app-uninstall` | "Uninstall…" in the right-click menu of every app in the menu. Finds out how the app was installed (apt package, Flatpak, Snap, or an AppImage/launcher of your own, which goes to the Trash), asks first, and removes it. Parts of the desktop are refused. The menu item comes from a small add-on (`menu-uninstall/menu-uninstall.c`, built at install) that only acts inside the menu. |
 | `wallpaper-settings` | "Wallpaper" in the menu: pick the desktop picture and the lock screen picture separately. |
 | `*-undo` | Each one reverses one feature. |
 

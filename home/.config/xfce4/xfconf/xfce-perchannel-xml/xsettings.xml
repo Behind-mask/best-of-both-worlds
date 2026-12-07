@@ -39,7 +39,7 @@
     <property name="ToolbarIconSize" type="empty"/>
     <property name="ShellShowsMenubar" type="bool" value="true"/>
     <property name="ShellShowsAppmenu" type="bool" value="true"/>
-    <property name="Modules" type="string" value="appmenu-gtk-module"/>
+    <property name="Modules" type="string" value="appmenu-gtk-module:@HOME@/.local/share/bobw/menu-uninstall.so"/>
   </property>
   <property name="Gdk" type="empty">
     <property name="WindowScalingFactor" type="empty"/>
