@@ -475,6 +475,43 @@ class Media:
         return dict(name=p, title=title, artist=artist, art=md.get('mpris:artUrl') or '',
                     playing=self.prop(p, 'PlaybackStatus') == 'Playing')
 
+    def source_window(self, name, title):
+        """The window the player lives in: matched by process, preferring the one that names the song."""
+        try:
+            pid = self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                                     'GetConnectionUnixProcessID', GLib.Variant('(s)', (name,)),
+                                     None, 0, 1000, None).unpack()[0]
+            out = subprocess.run(['wmctrl', '-lpx'], capture_output=True, text=True, timeout=2).stdout
+        except Exception:
+            return None
+        rows = [r.split(None, 5) for r in out.splitlines()]
+        wins = [(r[0], r[2], r[3].lower(), r[5].lower() if len(r) > 5 else '') for r in rows if len(r) >= 5]
+        app = name.split('.')[3].lower()         # org.mpris.MediaPlayer2.<app>[.instanceN]
+        mine = [w for w in wins if w[1] == str(pid)] or [w for w in wins if app in w[2]]
+        if not mine:
+            return None
+        named = [w for w in mine if title and title.lower() in w[3]]
+        plain = [w for w in mine if not w[2].startswith('crx_')]     # not a web app such as Teams
+        return (named or plain or mine)[0][0]
+
+    def open_source(self):
+        """Bring up the app the media comes from. False if there is nothing to open."""
+        info = self.info()
+        if not info:
+            return False
+        name = info['name']
+        raised = False
+        try:                                     # lets the app reopen a hidden window
+            self.bus.call_sync(name, '/org/mpris/MediaPlayer2', 'org.mpris.MediaPlayer2', 'Raise',
+                               None, None, 0, 1000, None)
+            raised = True
+        except Exception:
+            pass
+        win = self.source_window(name, info['title'])
+        if win:
+            run(['wmctrl', '-ia', win])
+        return bool(win) or raised
+
     def cmd(self, method):
         p = self.player()
         if p:
@@ -633,8 +670,12 @@ class ControlCenter(Gtk.Window):
 
     # --- window behaviour ---
     def place(self):
-        geo = self.get_screen().get_display().get_primary_monitor() or \
-              self.get_screen().get_display().get_monitor(0)
+        # open on the screen that was clicked: the one under the icon's x
+        # position, or else the one the mouse pointer is on
+        disp = self.get_screen().get_display()
+        _s, px, py = disp.get_default_seat().get_pointer().get_position()
+        geo = (disp.get_monitor_at_point(self.anchor, py) if self.anchor is not None
+               else disp.get_monitor_at_point(px, py)) or disp.get_primary_monitor() or disp.get_monitor(0)
         g = geo.get_geometry()
         w, _ = self.get_size()
         if self.anchor is not None:
@@ -789,7 +830,20 @@ class ControlCenter(Gtk.Window):
         else:
             mp.pack_start(self.art, False, False, 0)
             mp.pack_start(text, True, True, 0); mp.pack_end(ctr, False, False, 0)
-        return mp
+        # a click anywhere but the buttons opens the app that is playing
+        click = Gtk.EventBox(); click.set_visible_window(False); click.add(mp)
+        click.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK)
+        click.connect('button-release-event', self.open_media)
+        for part in (self.media_title, self.art):    # drawing areas swallow clicks unless asked not to
+            part.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK)
+        return click
+
+    def open_media(self, box, ev):
+        if ev.button != 1 or self.editing or isinstance(Gtk.get_event_widget(ev), Gtk.Button):
+            return False
+        if self.media.open_source():
+            self.close()
+        return True
 
     def set_art(self, url):
         self.art_url = url
