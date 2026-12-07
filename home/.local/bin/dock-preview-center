@@ -39,6 +39,19 @@ def pointer():
     return rx.value, ry.value
 
 screen_w = X.XDisplayWidth(dpy, 0)
+import subprocess, re
+_mons = []
+def monitors():
+    # [(x, width), ...] from xrandr; reread when a point falls outside all of them
+    global _mons
+    out = subprocess.run(['xrandr', '--listmonitors'], capture_output=True, text=True).stdout
+    _mons = [(int(m.group(3)), int(m.group(1))) for m in re.finditer(r'(\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)', out)]
+    return _mons
+def mon_span(x):
+    for mons in (_mons, None):
+        for mx, mw in (mons if mons is not None else monitors()):
+            if mx <= x < mx + mw: return mx, mx + mw
+    return 0, screen_w
 seen = {}   # popup window -> (width, anchor_x)
 
 def check(w):
@@ -52,7 +65,8 @@ def check(w):
     prev = seen.get(w)
     anchor = pointer()[0] if prev is None else prev[1]
     if prev is None or prev[0] != a.width:
-        nx = max(4, min(screen_w - a.width - 4, anchor - a.width // 2))
+        lo, hi = mon_span(anchor)
+        nx = max(lo + 4, min(hi - a.width - 4, anchor - a.width // 2))
         if abs(nx - a.x) > 2:
             X.XMoveWindow(dpy, w, nx, a.y)
             X.XFlush(dpy)

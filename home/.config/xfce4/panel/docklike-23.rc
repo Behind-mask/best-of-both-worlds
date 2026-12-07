@@ -10,3 +10,4 @@ inactiveColor=rgb(150,150,155)
 noWindowsListIfSingle=false
 showPreviews=true
 previewScale=0.14
+onlyDisplayScreen=true
