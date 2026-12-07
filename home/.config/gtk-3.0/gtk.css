@@ -73,10 +73,14 @@ plug.docklike-shelf {
 /* === end macOS-style tweaks === */
 /* === global menu (top bar) === */
 #appmenu-30 menubar label, #appmenu-30 menu label { font-weight: 400; }
+#appmenu-41 menubar label, #appmenu-41 menu label { font-weight: 400; }
 /* GTK counts these items from the right, so the app name is the second from that end */
 #appmenu-30 menubar > menuitem:nth-last-child(2) label { font-weight: 700; }
+#appmenu-41 menubar > menuitem:nth-last-child(2) label { font-weight: 700; }
 #appmenu-30 menubar > menuitem:nth-last-child(2) menu label { font-weight: 400; }
+#appmenu-41 menubar > menuitem:nth-last-child(2) menu label { font-weight: 400; }
 #appmenu-30 menubar > menuitem { padding-left: 10px; padding-right: 10px; }
+#appmenu-41 menubar > menuitem { padding-left: 10px; padding-right: 10px; }
 /* === end global menu === */
 
 /* Media buttons on dock window previews */

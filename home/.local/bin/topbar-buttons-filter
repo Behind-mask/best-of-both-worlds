@@ -299,6 +299,16 @@ def children(w):
     return out
 
 
+def parent_of(w):
+    r, p = c_ul(), c_ul()
+    kids, n = ctypes.POINTER(c_ul)(), c_uint()
+    if not x11.XQueryTree(dpy, w, ctypes.byref(r), ctypes.byref(p), ctypes.byref(kids), ctypes.byref(n)):
+        return 0
+    if kids:
+        x11.XFree(kids)
+    return p.value
+
+
 def app_names():
     """{lowercase WM class or desktop file name: app name} from the installed .desktop files."""
     out = {}
@@ -415,9 +425,17 @@ def forget_labels():
     label_win.clear()
 
 
+def place_slots():
+    """Which screen each slot is on (asked each time: a starting panel moves its windows)."""
+    for w in slots:
+        g = geometry(w)
+        slot_mon[w] = mon_of(g[0] + g[2] // 2, max(g[1], 0)) if g else 0
+
+
 def apply():
     global scr
     scr = scan()
+    place_slots()
     act = (prop(root, ACTIVE, 1) or [0])[0]
     act_mon = None
     for m, s in scr.items():
@@ -477,13 +495,14 @@ def look_for_slots():
     for w in found:
         if w not in slots:
             x11.XSelectInput(dpy, w, ENTER | STRUCTURE)
+            p = parent_of(w)            # the bar itself: hear when it moves (e.g. while starting)
+            while p and p != root:
+                x11.XSelectInput(dpy, p, STRUCTURE)
+                p = parent_of(p)
     slots = found
     for w in list(hidden):
         if w not in slots:
             del hidden[w]
-    for w in slots:
-        g = geometry(w)
-        slot_mon[w] = mon_of(g[0] + g[2] // 2, max(g[1], 0)) if g else 0
     x11.XSync(dpy, 0)
     apply()
     return slots
