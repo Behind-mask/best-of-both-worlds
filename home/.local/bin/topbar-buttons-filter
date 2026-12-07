@@ -1,9 +1,19 @@
 #!/usr/bin/python3 -I
-"""Hide the top bar's window buttons while the active app draws its own (no double buttons).
+"""Keep each screen's top bar window buttons about the window on THAT screen.
 
-The buttons are the 'wckbuttons' panel plugin; its slot is clipped to nothing and restored.
-Plain Xlib (no GTK) and event-driven: it sleeps until the active window changes, the
-active window's decoration hint changes, or the panel slot goes away (panel restart).
+The buttons are the 'wckbuttons' panel plugin. It always works on the top maximized
+window of the whole desktop, so with two screens the buttons in one bar could close
+the window on the other screen. With one top bar per screen this helper:
+
+- hides a bar's buttons when its own screen has no maximized window, or when that
+  window (or the top window there) draws its own buttons (no double buttons);
+- when the pointer moves onto a bar's buttons, makes the top maximized window of
+  that screen the active one first, so a click acts on it; likewise the app menu
+  ('appmenu' plugin) shows the menu of the app on its own screen when pointed at.
+
+With a single screen nothing gets activated, only the hiding is done.
+Plain Xlib (no GTK) and event-driven: it sleeps until windows, the active window,
+the screens or the panel change, or the pointer enters a slot.
 """
 import ctypes
 import os
@@ -16,6 +26,7 @@ import time
 c_ul, c_int, c_uint, c_vp, c_long = ctypes.c_ulong, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_long
 x11 = ctypes.CDLL('libX11.so.6')
 xext = ctypes.CDLL('libXext.so.6')
+xr = ctypes.CDLL('libXrandr.so.2')
 x11.XOpenDisplay.restype = c_vp
 x11.XDefaultRootWindow.restype = c_ul
 x11.XDefaultRootWindow.argtypes = [c_vp]
@@ -23,6 +34,7 @@ x11.XInternAtom.restype = c_ul
 x11.XInternAtom.argtypes = [c_vp, ctypes.c_char_p, c_int]
 x11.XSelectInput.argtypes = [c_vp, c_ul, c_long]
 x11.XSync.argtypes = [c_vp, c_int]
+x11.XFlush.argtypes = [c_vp]
 x11.XPending.argtypes = [c_vp]
 x11.XNextEvent.argtypes = [c_vp, c_vp]
 x11.XConnectionNumber.argtypes = [c_vp]
@@ -31,21 +43,49 @@ x11.XGetWindowProperty.argtypes = [c_vp, c_ul, c_ul, c_long, c_long, c_int, c_ul
                                    ctypes.POINTER(c_ul), ctypes.POINTER(c_int), ctypes.POINTER(c_ul),
                                    ctypes.POINTER(c_ul), ctypes.POINTER(ctypes.POINTER(c_ul))]
 x11.XGetGeometry.argtypes = [c_vp, c_ul] + [c_vp] * 7
+x11.XTranslateCoordinates.argtypes = [c_vp, c_ul, c_ul, c_int, c_int, ctypes.POINTER(c_int),
+                                      ctypes.POINTER(c_int), ctypes.POINTER(c_ul)]
+x11.XSendEvent.argtypes = [c_vp, c_ul, c_int, c_long, c_vp]
+x11.XDisplayWidth.argtypes = [c_vp, c_int]
+x11.XDisplayHeight.argtypes = [c_vp, c_int]
 xext.XShapeCombineRectangles.argtypes = [c_vp, c_ul, c_int, c_int, c_int, c_vp, c_int, c_int, c_int]
 xext.XShapeCombineMask.argtypes = [c_vp, c_ul, c_int, c_int, c_int, c_ul, c_int]
+
+
+class MonInfo(ctypes.Structure):
+    _fields_ = [('name', c_ul), ('primary', c_int), ('automatic', c_int), ('noutput', c_int),
+                ('x', c_int), ('y', c_int), ('width', c_int), ('height', c_int),
+                ('mwidth', c_int), ('mheight', c_int), ('outputs', c_vp)]
+
+
+xr.XRRGetMonitors.restype = ctypes.POINTER(MonInfo)
+xr.XRRGetMonitors.argtypes = [c_vp, c_ul, c_int, ctypes.POINTER(c_int)]
+xr.XRRFreeMonitors.argtypes = [c_vp]
+xr.XRRSelectInput.argtypes = [c_vp, c_ul, c_int]
+xr.XRRQueryExtension.argtypes = [c_vp, ctypes.POINTER(c_int), ctypes.POINTER(c_int)]
 
 dpy = x11.XOpenDisplay(None)
 if not dpy:
     sys.exit('topbar-buttons-filter: no display')
 dpy = c_vp(dpy)
-# a slot window can vanish while the panel restarts; that must not end the helper
+# windows can vanish under us (apps closing, panel restarting); that must not end the helper
 ignore = ctypes.CFUNCTYPE(c_int, c_vp, c_vp)(lambda *_: 0)
 x11.XSetErrorHandler(ignore)
 root = x11.XDefaultRootWindow(dpy)
-ACTIVE = x11.XInternAtom(dpy, b'_NET_ACTIVE_WINDOW', 0)
-MOTIF = x11.XInternAtom(dpy, b'_MOTIF_WM_HINTS', 0)
-PROPERTY, STRUCTURE = 1 << 22, 1 << 17                 # PropertyChangeMask, StructureNotifyMask
-PROPERTY_NOTIFY, DESTROY_NOTIFY = 28, 17
+
+
+def A(name):
+    return x11.XInternAtom(dpy, name, 0)
+
+
+ACTIVE, STACKING, CUR_DESK = A(b'_NET_ACTIVE_WINDOW'), A(b'_NET_CLIENT_LIST_STACKING'), A(b'_NET_CURRENT_DESKTOP')
+WM_STATE, WM_DESK, WM_TYPE = A(b'_NET_WM_STATE'), A(b'_NET_WM_DESKTOP'), A(b'_NET_WM_WINDOW_TYPE')
+MAX_V, MAX_H, HIDDEN = A(b'_NET_WM_STATE_MAXIMIZED_VERT'), A(b'_NET_WM_STATE_MAXIMIZED_HORZ'), A(b'_NET_WM_STATE_HIDDEN')
+TYPE_NORMAL, MOTIF = A(b'_NET_WM_WINDOW_TYPE_NORMAL'), A(b'_MOTIF_WM_HINTS')
+ROOT_ATOMS = (ACTIVE, STACKING, CUR_DESK)
+WIN_ATOMS = (WM_STATE, WM_DESK, MOTIF)
+ENTER, STRUCTURE, PROPERTY = 1 << 4, 1 << 17, 1 << 22       # Enter/StructureNotify/PropertyChange masks
+ENTER_NOTIFY, DESTROY_NOTIFY, CONFIGURE_NOTIFY, PROPERTY_NOTIFY = 7, 17, 22, 28
 
 
 def prop(w, atom, n):
@@ -59,23 +99,65 @@ def prop(w, atom, n):
     return out
 
 
-def exists(w):
+def geometry(w):
+    """(x, y, width, height) on the desktop, or None when the window is gone."""
     r, u = c_ul(), c_uint()
     i = c_int()
-    return bool(x11.XGetGeometry(dpy, w, ctypes.byref(r), ctypes.byref(i), ctypes.byref(i),
-                                 ctypes.byref(u), ctypes.byref(u), ctypes.byref(u), ctypes.byref(u)))
+    wd, ht = c_uint(), c_uint()
+    if not x11.XGetGeometry(dpy, w, ctypes.byref(r), ctypes.byref(i), ctypes.byref(i),
+                            ctypes.byref(wd), ctypes.byref(ht), ctypes.byref(u), ctypes.byref(u)):
+        return None
+    x, y, child = c_int(), c_int(), c_ul()
+    x11.XTranslateCoordinates(dpy, w, root, 0, 0, ctypes.byref(x), ctypes.byref(y), ctypes.byref(child))
+    return x.value, y.value, wd.value, ht.value
 
 
-def set_hidden(xid, hidden):
-    if hidden:    # empty bounding shape: nothing drawn, nothing clickable
+def monitors():
+    n = c_int()
+    m = xr.XRRGetMonitors(dpy, root, 1, ctypes.byref(n))
+    out = [(m[i].x, m[i].y, m[i].width, m[i].height) for i in range(n.value)] if m else []
+    if m:
+        xr.XRRFreeMonitors(m)
+    return out or [(0, 0, x11.XDisplayWidth(dpy, 0), x11.XDisplayHeight(dpy, 0))]
+
+
+MONS = []
+
+
+def mon_of(x, y):
+    """Index of the screen holding point (x, y); by x alone for a bar tucked above it."""
+    for i, m in enumerate(MONS):
+        if m[0] <= x < m[0] + m[2] and m[1] <= y < m[1] + m[3]:
+            return i
+    for i, m in enumerate(MONS):
+        if m[0] <= x < m[0] + m[2]:
+            return i
+    return 0
+
+
+def center_mon(g):
+    return mon_of(g[0] + g[2] // 2, g[1] + g[3] // 2)
+
+
+def set_hidden(xid, hide):
+    if hide:      # empty bounding shape: nothing drawn, nothing clickable
         xext.XShapeCombineRectangles(dpy, xid, 0, 0, 0, None, 0, 0, 0)
     else:         # no mask: the normal rectangle again
         xext.XShapeCombineMask(dpy, xid, 0, 0, 0, 0, 0)
     x11.XSync(dpy, 0)
 
 
-def find_slot():
-    """X window id of the panel slot holding the buttons plugin."""
+def draws_own_buttons(xid):
+    v = prop(xid, MOTIF, 5)
+    return len(v) >= 3 and bool(v[0] & 2) and v[2] == 0      # app asked for no system title bar
+
+
+PLUGINS = {b'/libwckbuttons.so': 'buttons', b'/libappmenu-xfce.so': 'menu'}
+
+
+def find_slots():
+    """{panel slot window: kind} for every buttons / app menu plugin in the panels."""
+    out = {}
     for pid in os.listdir('/proc'):
         if not pid.isdigit():
             continue
@@ -84,93 +166,181 @@ def find_slot():
                 args = f.read().split(b'\0')
         except OSError:
             continue
-        if len(args) > 3 and args[0].endswith(b'wrapper-2.0') and args[1].endswith(b'/libwckbuttons.so'):
+        if len(args) > 3 and args[0].endswith(b'wrapper-2.0'):
+            kind = next((k for s, k in PLUGINS.items() if args[1].endswith(s)), None)
+            if not kind:
+                continue
             try:
                 w = int(args[3])
             except ValueError:
                 continue
-            if exists(w):       # an old plugin still shutting down may name a dead window
-                return w
-    return None
+            if geometry(w):     # an old plugin still shutting down may name a dead window
+                out[w] = kind
+    return out
 
 
-def draws_own_buttons(xid):
-    v = prop(xid, MOTIF, 5)
-    return len(v) >= 3 and bool(v[0] & 2) and v[2] == 0      # app asked for no system title bar
+slots = {}            # slot window -> kind ('buttons' / 'menu')
+slot_mon = {}         # slot window -> screen index
+hidden = {}           # buttons slot -> hidden state last applied
+watched = set()       # client windows whose changes we listen to
+scr = {}              # screen index -> {'top': window, 'max': window}
+top_max_all = 0       # the top maximized window of the whole desktop (what the plugin acts on)
 
 
-slot = None           # panel slot window
-watched = 0           # active window whose hint changes we listen to
-state = None          # (slot, hidden) last applied
+def scan():
+    """Find each screen's top window and top maximized window."""
+    global top_max_all
+    stack = prop(root, STACKING, 4096)                # bottom to top
+    cur = (prop(root, CUR_DESK, 1) or [0])[0]
+    for w in stack:
+        if w not in watched:
+            x11.XSelectInput(dpy, w, PROPERTY | STRUCTURE)
+    watched.intersection_update(stack)
+    watched.update(stack)
+    res, top_max_all = {}, 0
+    for w in stack:
+        types = prop(w, WM_TYPE, 8)
+        if types and TYPE_NORMAL not in types:
+            continue
+        desk = (prop(w, WM_DESK, 1) or [cur])[0]
+        if desk != cur and desk != 0xFFFFFFFF:
+            continue
+        st = prop(w, WM_STATE, 16)
+        if HIDDEN in st:
+            continue
+        g = geometry(w)
+        if not g:
+            continue
+        s = res.setdefault(center_mon(g), {'top': 0, 'max': 0})
+        s['top'] = w                                   # later in the list = higher up
+        if MAX_V in st and MAX_H in st:
+            s['max'] = top_max_all = w
+    return res
 
 
-def apply(force=False):
-    global watched, state
-    act = (prop(root, ACTIVE, 1) or [0])[0]
-    if act != watched:
-        if watched:
-            x11.XSelectInput(dpy, watched, 0)
-        watched = act
-        if act:
-            x11.XSelectInput(dpy, act, PROPERTY)
-    hide = bool(act) and draws_own_buttons(act)
-    if slot is None or (state == (slot, hide) and not force):
+def apply():
+    global scr
+    scr = scan()
+    for w, kind in slots.items():
+        if kind != 'buttons':
+            continue
+        s = scr.get(slot_mon.get(w, 0), {})
+        mx, top = s.get('max', 0), s.get('top', 0)
+        hide = not mx or draws_own_buttons(mx) or (bool(top) and draws_own_buttons(top))
+        if hidden.get(w) != hide:
+            set_hidden(w, hide)
+            hidden[w] = hide
+
+
+def activate(w, when):
+    ev = (ctypes.c_byte * 192)()
+    struct.pack_into('iLiPLLi', ev, 0, 33, 0, 1, dpy.value, w, ACTIVE, 32)
+    struct.pack_into('lll', ev, 56, 2, when, 0)    # source: pager (a user request), time, none
+    x11.XSendEvent(dpy, root, 0, (1 << 19) | (1 << 20), ev)   # SubstructureNotify|Redirect
+    x11.XFlush(dpy)
+
+
+def entered(slot, when):
+    """Pointer moved onto a slot: make the right window of that bar's screen active."""
+    if len(MONS) < 2:
         return
-    set_hidden(slot, hide)
-    state = (slot, hide)
+    apply()                         # be sure we judge the current state
+    mon = slot_mon.get(slot, 0)
+    s = scr.get(mon, {})
+    act = (prop(root, ACTIVE, 1) or [0])[0]
+    if slots.get(slot) == 'buttons':
+        target = s.get('max', 0)
+        if target and target != top_max_all and target != act:
+            activate(target, when)
+    else:
+        g = geometry(act) if act else None
+        if g and center_mon(g) == mon:
+            return                  # the active app is already on this screen
+        target = s.get('top', 0)
+        if target and target != act:
+            activate(target, when)
 
 
-def look_for_slot():
-    """(Re)find the slot; listen for it being destroyed (panel restart)."""
-    global slot
-    slot = find_slot()
-    if slot:
-        x11.XSelectInput(dpy, slot, STRUCTURE)
-        x11.XSync(dpy, 0)
-        apply(force=True)
-    return slot
+def look_for_slots():
+    """(Re)find the slots and their screens; listen for the pointer entering and removal."""
+    global slots
+    found = find_slots()
+    for w in found:
+        if w not in slots:
+            x11.XSelectInput(dpy, w, ENTER | STRUCTURE)
+    slots = found
+    for w in list(hidden):
+        if w not in slots:
+            del hidden[w]
+    for w in slots:
+        g = geometry(w)
+        slot_mon[w] = mon_of(g[0] + g[2] // 2, max(g[1], 0)) if g else 0
+    x11.XSync(dpy, 0)
+    apply()
+    return slots
 
 
 def quit_(*_):
-    if slot:
-        set_hidden(slot, False)
+    for w, kind in slots.items():
+        if kind == 'buttons':
+            set_hidden(w, False)
     sys.exit(0)
 
 
-for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-    signal.signal(s, quit_)
+for sg in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(sg, quit_)
 with open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "topbar-buttons-filter.pid"), "w") as f:
     f.write(str(os.getpid()))
 
+_eb, _er = c_int(), c_int()
+RR_BASE = _eb.value if xr.XRRQueryExtension(dpy, ctypes.byref(_eb), ctypes.byref(_er)) else -1
+xr.XRRSelectInput(dpy, root, 1)                      # RRScreenChangeNotifyMask
+MONS = monitors()
 x11.XSelectInput(dpy, root, PROPERTY)
-look_for_slot()
-apply(force=True)
+look_for_slots()
 fd = x11.XConnectionNumber(dpy)
 ev = ctypes.create_string_buffer(192)
-search_until = 0.0     # after the slot vanished: look for the new one for a while
+search_until = 0.0     # after a slot vanished: look for the new ones for a while
+want = len(slots)      # how many slots a complete panel has
 while True:
     if not x11.XPending(dpy):
-        if slot is None:
-            # no panel (yet): look again quickly right after a restart, slowly otherwise
+        if len(slots) < max(want, 1):
+            # panel (re)starting: look again quickly for a while, slowly otherwise
             wait = 0.5 if time.monotonic() < search_until else 5
         else:
             wait = None
         if not select.select([fd], [], [], wait)[0]:
-            if slot is None:
-                look_for_slot()
+            look_for_slots()
+            want = max(want, len(slots))
             continue
-    changed = False
+    changed, enter = False, None
     while x11.XPending(dpy):
         x11.XNextEvent(dpy, ev)
         etype = struct.unpack_from('i', ev.raw)[0]
-        win = struct.unpack_from('L', ev.raw, 32)[0]
         if etype == PROPERTY_NOTIFY:
-            atom = struct.unpack_from('L', ev.raw, 40)[0]
-            if (win == root and atom == ACTIVE) or (win == watched and atom == MOTIF):
+            win, atom = struct.unpack_from('LL', ev.raw, 32)
+            if (win == root and atom in ROOT_ATOMS) or (win != root and atom in WIN_ATOMS):
                 changed = True
-        elif etype == DESTROY_NOTIFY and win == slot:
-            # panel restarting: its new slot may even reuse this window id
-            slot, state = None, None
-            search_until = time.monotonic() + 30
+        elif etype == CONFIGURE_NOTIFY:
+            changed = True              # a window moved, maybe to the other screen
+        elif etype == ENTER_NOTIFY:
+            win, t = struct.unpack_from('L', ev.raw, 32)[0], struct.unpack_from('L', ev.raw, 56)[0]
+            if win in slots:
+                enter = (win, t)
+        elif etype == DESTROY_NOTIFY:
+            win = struct.unpack_from('L', ev.raw, 40)[0]
+            if win in slots:
+                # panel restarting: its new slots may even reuse these window ids
+                want = max(want, len(slots))
+                slots, hidden = {}, {}
+                search_until = time.monotonic() + 30
+            watched.discard(win)
+        elif etype == RR_BASE:          # screens added, removed or moved
+            MONS = monitors()
+            want = 0                    # a screen (and its bar) may have gone
+            look_for_slots()
+            want = len(slots)
     if changed:
         apply()
+    if enter:
+        entered(*enter)

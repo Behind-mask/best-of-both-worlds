@@ -42,7 +42,7 @@ All scripts are in `home/.local/bin/`.
 | `theme-toggle` | Switches light and dark. |
 | `mac-notify` | macOS-style notification banners, including battery, charger, Wi-Fi and Bluetooth messages. |
 | `topbar-push` | Fades the hidden top bar in and moves maximized windows down to make room. |
-| `topbar-buttons-filter` | Hides the top-bar window buttons for apps that draw their own. |
+| `topbar-buttons-filter` | Hides the top-bar window buttons for apps that draw their own. With two screens, makes each bar's buttons and app menu act on the window of its own screen. |
 | `immersive-toggle` | Super+Ctrl+F hides a browser's toolbar, macOS full-screen style. |
 | `mac-gestures`, `win-key` | Three and four finger touchpad gestures, Task View, Alt+Tab and Windows-key snapping. Screens are in `home/.local/share/mac-gestures/`. |
 | `volume-hud`, `volume-key` | Volume popup for the volume keys (the keys run the tiny `volume-key`, which passes the press to the popup running inside `cc-tray`). |
