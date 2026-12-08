@@ -70,6 +70,11 @@ plug.docklike-shelf {
 #launcher-25 button { margin: 0 6px; }
 #datetime-7 > button { margin: 0 8px 0 5px; }
 #power-manager-plugin-5 label { margin-left: 4px; }
+/* Top bar text and symbolic icons follow light/dark mode: WhiteSur always makes them
+   white, which disappears on the solid light bar that theme-toggle sets in light mode */
+.xfce4-panel.background,
+.xfce4-panel.background button,
+.xfce4-panel.background label { color: @bar_fg; }
 /* === end macOS-style tweaks === */
 /* === global menu (top bar) === */
 #appmenu-30 menubar label, #appmenu-30 menu label { font-weight: 400; }

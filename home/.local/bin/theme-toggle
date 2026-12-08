@@ -29,3 +29,9 @@ if [ "$want" = light ]; then rgba="-s 0.965 -s 0.965 -s 0.975 -s 0.93"; else rgb
 xfconf-query -c xfce4-panel -p /panels/panel-1/background-style -n -t uint -s 1
 xfconf-query -c xfce4-panel -p /panels/panel-1/background-rgba -n -t double -t double -t double -t double $rgba
 xfce4-panel -r
+# Clipman loads its top-bar icon only at start, and light and dark use different ones:
+# restart it (history is kept) through clipman-start, which keeps its Super+V card style
+if pidof xfce4-clipman >/dev/null && [ -x ~/.local/bin/clipman-start ]; then
+  pkill -x xfce4-clipman
+  setsid ~/.local/bin/clipman-start >/dev/null 2>&1 < /dev/null &
+fi
