@@ -128,6 +128,9 @@ def is_top_bar(w):
     a = Attr()
     if not X.XGetWindowAttributes(dpy, w, ctypes.byref(a)) or not 16 <= a.height <= 60:
         return None          # not the 3px trigger strip or the dock
+    if a.map_state != 2:
+        return None          # hidden panel (its screen is off or mirrored): following it
+                             # would drop and re-find it every second, refitting all windows
     x, y = abs_xy(w)
     for m in MONS:
         # as wide as its screen and at the screen's top (shown) or tucked above it (hidden)
@@ -474,6 +477,8 @@ def wait_for_change(timeout):
             if etype == RR_BASE:
                 global rescan
                 rescan = True            # screens plugged, unplugged or rearranged
+                # panels show or hide a moment after the screens change: look again then
+                late_scans[:] = [time.monotonic() + 2, time.monotonic() + 5]
             if etype != PROPERTY_NOTIFY or struct.unpack_from('L', ev.raw, 40)[0] in WATCHED_PROPS:
                 relevant = True          # bar/frame moved or (un)mapped, or a property we use
         if relevant:
@@ -485,6 +490,7 @@ def wait_for_change(timeout):
 
 bars = {}               # panel window -> Bar
 rescan = True
+late_scans = []         # when to look for bars again after a screen change
 _eb, _er = c_int(), c_int()
 RR_BASE = _eb.value if XR.XRRQueryExtension(dpy, ctypes.byref(_eb), ctypes.byref(_er)) else -1
 XR.XRRSelectInput(dpy, root, 1)                      # RRScreenChangeNotifyMask
@@ -538,6 +544,9 @@ while True:
     for w in clients - known_clients:
         pending[w] = time.monotonic()
     known_clients = clients
+    while late_scans and time.monotonic() >= late_scans[0]:
+        late_scans.pop(0)
+        rescan = True
     if rescan or not bars:
         rescan = False
         MONS[:] = monitors()
@@ -570,4 +579,7 @@ while True:
         continue
     watch_immersive()
     # sleep until a bar moves (poll the pointer quickly only while a toolbar is held down)
-    wait_for_change(0.05 if any(b.hold for b in bars.values()) else 0.3 if pending else 3)
+    wait = 0.05 if any(b.hold for b in bars.values()) else 0.3 if pending else 3
+    if late_scans:
+        wait = max(0.05, min(wait, late_scans[0] - time.monotonic()))
+    wait_for_change(wait)
