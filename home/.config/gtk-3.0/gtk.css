@@ -65,6 +65,12 @@ plug.docklike-shelf {
 #whiskermenu-window button { border-radius: 10px; transition: all 180ms ease-out; }
 #whiskermenu-window iconview { background: transparent; }
 #whiskermenu-window iconview:selected, #whiskermenu-window iconview:hover { border-radius: 10px; }
+/* App grid: a soft rounded tile behind the app under the pointer and the selected one
+   (the app Enter opens), like Finder's icon view. The transparent grid above also hid
+   the theme's own highlight. Each app is drawn as a .cell of the iconview. */
+#whiskermenu-window iconview.cell:hover { background-color: alpha(@list_fg, 0.08); }
+#whiskermenu-window iconview.cell:selected,
+#whiskermenu-window iconview.cell:selected:hover { background-color: alpha(@list_fg, 0.14); color: @list_fg; }
 /* Top bar: even breathing room between icons (tray uses square-icons=true) */
 #power-manager-plugin-5 button { margin: 0 4px 0 8px; }
 #launcher-25 button { margin: 0 6px; }
