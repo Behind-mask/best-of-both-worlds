@@ -1,9 +1,17 @@
 #!/usr/bin/python3 -I
-# Keeps the laptop's touchscreen on the laptop's own screen.
-# With a second monitor attached, X spreads the touchscreen over all screens, so a touch
-# lands on the wrong one. This maps it to the built-in screen (eDP/LVDS/DSI) at start and
-# again whenever screens are plugged, unplugged or rearranged. Sleeps between changes.
-import ctypes as C, os, select, subprocess, time
+# Keeps the laptop's touchscreen on the laptop's own screen, and handles the lid and
+# mirrored screens when a monitor is attached.
+# - With a second monitor attached, X spreads the touchscreen over all screens, so a touch
+#   lands on the wrong one. This maps it to the built-in screen (eDP/LVDS/DSI).
+# - Lid closed: the touchscreen is switched off (a closed lid presses on it and makes
+#   phantom touches). With a monitor attached the built-in screen is switched off too,
+#   and the monitor takes over. Opening the lid puts the screens back as they were.
+# - Mirrored screens: each screen has its own top bar and dock, and mirrored they sit
+#   on top of each other (doubled icons). The extra copies are hidden while mirrored by
+#   pointing them at a screen name that doesn't exist ("HDMI-1~mirrored"), which makes
+#   xfce4-panel hide them; the real name is put back once the screens are apart.
+# Runs at start and whenever screens change or the lid moves; sleeps in between.
+import ctypes as C, glob, json, os, re, select, signal, subprocess, time
 
 X = C.CDLL('libX11.so.6')
 XR = C.CDLL('libXrandr.so.2')
@@ -22,6 +30,14 @@ X.XFlush(dpy)
 fd = X.XConnectionNumber(dpy)
 ev = C.create_string_buffer(192)
 
+BUILTIN = ('eDP', 'LVDS', 'DSI')
+HIDDEN = '~mirrored'                     # suffix on a panel's output-name while hidden
+LIDS = glob.glob('/proc/acpi/button/lid/*/state')
+# what we switched off, so opening the lid can put it back (kept across a restart of
+# this script, forgotten on reboot)
+STATE = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or '/tmp',
+                     'touch-to-laptop-%d.json' % os.getuid())
+
 
 def run(*a):
     try:
@@ -30,23 +46,190 @@ def run(*a):
         return ''
 
 
-def apply():
-    outs = [l.split()[0] for l in run('xrandr', '--query').splitlines()
-            if ' connected' in l and '+' in l]        # connected and switched on
-    builtin = next((o for o in outs if o.startswith(('eDP', 'LVDS', 'DSI'))), None)
-    if not builtin:
-        return
-    for name in run('xinput', 'list', '--name-only').splitlines():
-        if 'touchscreen' in name.lower():
-            run('xinput', 'map-to-output', name.strip(), builtin)
+def lid_closed():
+    for p in LIDS:
+        try:
+            with open(p) as f:
+                if 'closed' in f.read():
+                    return True
+        except OSError:
+            pass
+    return False
 
+
+HEAD = re.compile(r'^(\S+) connected( primary)?(?: (\d+)x(\d+)\+(-?\d+)\+(-?\d+))?'
+                  r'(?: (left|right|inverted))?')
+
+
+def screens():
+    """{name: None (connected, off) or dict(mode, x, y, w, h, rotate, primary)}"""
+    out, cur = {}, None
+    for l in run('xrandr', '--query').splitlines():
+        if not l.startswith(' '):
+            m = HEAD.match(l)
+            cur = m and m.group(1)
+            if m:
+                out[cur] = None if m.group(3) is None else dict(
+                    mode=None, w=int(m.group(3)), h=int(m.group(4)), x=int(m.group(5)),
+                    y=int(m.group(6)), rotate=m.group(7) or 'normal', primary=bool(m.group(2)))
+        elif cur and out.get(cur) and '*' in l and not out[cur]['mode']:
+            out[cur]['mode'] = l.split()[0]
+    return out
+
+
+def load():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save(st):
+    if not st:
+        try:
+            os.remove(STATE)
+        except OSError:
+            pass
+        return
+    with open(STATE, 'w') as f:
+        json.dump(st, f)
+
+
+def touchscreens():
+    return [n.strip() for n in run('xinput', 'list', '--name-only').splitlines()
+            if 'touchscreen' in n.lower()]
+
+
+def builtin_off(scr, st):
+    """Switch the built-in screen off and let the monitor(s) take over."""
+    st['layout'] = {n: s for n, s in scr.items() if s}
+    ext = [n for n in scr if not n.startswith(BUILTIN)]
+    on = [n for n in ext if scr[n]]
+    cmd = ['xrandr']
+    if not on:                           # monitor plugged in but off: switch it on
+        cmd += ['--output', ext[0], '--auto', '--pos', '0x0', '--primary']
+    else:
+        # close the gap the laptop screen leaves (monitor to the right or below it)
+        mx, my = min(scr[n]['x'] for n in on), min(scr[n]['y'] for n in on)
+        prim = next((n for n in on if scr[n]['primary']), on[0])
+        for n in on:
+            s = scr[n]
+            cmd += ['--output', n, '--pos', '%dx%d' % (s['x'] - mx, s['y'] - my)]
+            if n == prim:
+                cmd.append('--primary')
+    for n in scr:
+        if n.startswith(BUILTIN) and scr[n]:
+            cmd += ['--output', n, '--off']
+    run(*cmd)
+
+
+def restore(scr, st):
+    """Put the screens back as they were before the lid closed."""
+    cmd = ['xrandr']
+    for n, s in st.get('layout', {}).items():
+        if n not in scr:
+            continue                     # unplugged meanwhile
+        cmd += ['--output', n, '--pos', '%dx%d' % (s['x'], s['y']), '--rotate', s['rotate']]
+        cmd += ['--mode', s['mode']] if s.get('mode') else ['--auto']
+        if s['primary']:
+            cmd.append('--primary')
+    if not any(n.startswith(BUILTIN) for n in st.get('layout', {}) if n in scr):
+        cmd += [x for n in scr if n.startswith(BUILTIN) for x in ('--output', n, '--auto')]
+    if len(cmd) > 1:
+        run(*cmd)
+
+
+def panels():
+    """{panel id: output-name} for every panel."""
+    ids = [l.strip() for l in run('xfconf-query', '-c', 'xfce4-panel', '-p', '/panels').splitlines()
+           if l.strip().isdigit()]
+    return {i: run('xfconf-query', '-c', 'xfce4-panel', '-p',
+                   '/panels/panel-%s/output-name' % i).strip() for i in ids}
+
+
+def set_panel_output(i, name):
+    run('xfconf-query', '-c', 'xfce4-panel', '-p', '/panels/panel-%s/output-name' % i, '-s', name)
+
+
+def dedupe_panels(scr):
+    """Hide the panels of screens that mirror another one; show them again once apart."""
+    groups = {}
+    for n, s in sorted(scr.items()):
+        if s:
+            groups.setdefault((s['x'], s['y'], s['w'], s['h']), []).append(n)
+    hide = set()
+    for names in groups.values():
+        if len(names) > 1:
+            keep = next((n for n in names if n.startswith(BUILTIN)), names[0])
+            hide |= set(names) - {keep}
+    for i, out in panels().items():
+        base = out[:-len(HIDDEN)] if out.endswith(HIDDEN) else out
+        want = base + HIDDEN if base in hide else base
+        if out != want:
+            set_panel_output(i, want)
+
+
+def show_all_panels():
+    for i, out in panels().items():
+        if out.endswith(HIDDEN):
+            set_panel_output(i, out[:-len(HIDDEN)])
+
+
+def apply():
+    st = load()
+    closed = lid_closed()
+    scr = screens()
+    others = [n for n in scr if not n.startswith(BUILTIN)]
+    builtin_on = any(s for n, s in scr.items() if n.startswith(BUILTIN))
+
+    # touchscreen: off while the lid is closed
+    if closed and 'touch_off' not in st:
+        st['touch_off'] = touchscreens()
+        for t in st['touch_off']:
+            run('xinput', 'disable', t)
+    elif not closed and 'touch_off' in st:
+        for t in st.pop('touch_off'):
+            run('xinput', 'enable', t)
+
+    # built-in screen: off while the lid is closed and a monitor is attached
+    if closed and others and builtin_on and 'layout' not in st:
+        builtin_off(scr, st)
+    elif 'layout' in st and (not closed or not others):
+        restore(scr, st)
+        st.pop('layout')
+    save(st)
+
+    scr = screens()
+    dedupe_panels(scr)
+    active = [n for n, s in scr.items() if s]
+    builtin = next((n for n in active if n.startswith(BUILTIN)), None)
+    if builtin:
+        for t in touchscreens():
+            run('xinput', 'map-to-output', t, builtin)
+
+
+def bye(*_):
+    show_all_panels()                    # never leave panels hidden behind us
+    os._exit(0)
+
+
+signal.signal(signal.SIGTERM, bye)
+signal.signal(signal.SIGINT, bye)
+signal.signal(signal.SIGHUP, bye)
 
 apply()
+lid = lid_closed()
 while True:
-    select.select([fd], [], [])
+    r, _, _ = select.select([fd], [], [], 1.0 if LIDS else None)   # lid has no X event: peek each second
+    if not r and lid_closed() == lid:
+        continue
     while X.XPending(dpy):
         X.XNextEvent(dpy, ev)
     time.sleep(0.7)                          # let a burst of screen changes settle
     while X.XPending(dpy):
         X.XNextEvent(dpy, ev)
     apply()
+    lid = lid_closed()
+    while X.XPending(dpy):                   # our own xrandr changes: already handled
+        X.XNextEvent(dpy, ev)
