@@ -12,6 +12,7 @@ locked (light-locker asks LightDM for a greeter with the lock hint).
 import glob
 import math
 import os
+import subprocess
 import sys
 import time
 
@@ -384,6 +385,29 @@ def main_monitor(display, mons):
     return primary
 
 
+def touchscreens():
+    try:
+        out = subprocess.run(['xinput', 'list', '--name-only'], capture_output=True,
+                             text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    # a switched-off device is listed with a leading "~" (floating)
+    return [n.strip().lstrip('\u223c~').strip() for n in out.splitlines()
+            if 'touchscreen' in n.lower()]
+
+
+def set_touch(on):
+    """Touchscreen on/off on this screen's own X server. The lock screen runs on a
+    separate one, so the desktop's touch-to-laptop switching it off doesn't reach here;
+    a closed lid presses on the touchscreen and makes phantom touches."""
+    for t in touchscreens():
+        try:
+            subprocess.run(['xinput', 'enable' if on else 'disable', t],
+                           capture_output=True, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 class LoginScreen:
     def __init__(self, greeter, users, preview=False, fullscreen=True):
         self.g = greeter
@@ -434,6 +458,7 @@ class LoginScreen:
         if preview:
             self.main.connect('destroy', Gtk.main_quit)
 
+        self.lid = None                  # last lid state seen (touchscreen follows it)
         self.tick()
         GLib.timeout_add_seconds(1, self.tick)
 
@@ -747,6 +772,11 @@ class LoginScreen:
 
     # -------- clock
     def tick(self):
+        if not self.preview:             # never touch the desktop's devices in a preview
+            closed = lid_closed()
+            if closed != self.lid:
+                self.lid = closed
+                set_touch(not closed)
         now = time.localtime()
         date = time.strftime('%A %-d %B', now)
         hm = time.strftime('%-I:%M', now)
