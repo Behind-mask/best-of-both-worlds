@@ -10,6 +10,10 @@
 #   on top of each other (doubled icons). The extra copies are hidden while mirrored by
 #   pointing them at a screen name that doesn't exist ("HDMI-1~mirrored"), which makes
 #   xfce4-panel hide them; the real name is put back once the screens are apart.
+# - xfce4-panel hides and shows a bar when its screen goes away or comes back, but leaves
+#   the hidden bar's invisible hover strip at the screen edge, on top of the strip of the
+#   bar that is still there, and the bar stops sliding in. So when the set of bars that
+#   should be showing changes, the panel is restarted once (about a second).
 # Runs at start and whenever screens change or the lid moves; sleeps in between.
 import ctypes as C, glob, json, os, re, select, signal, subprocess, time
 
@@ -176,7 +180,23 @@ def show_all_panels():
             set_panel_output(i, out[:-len(HIDDEN)])
 
 
+def visible_panels(scr):
+    """Panels whose screen is on (and not hidden as a mirror copy)."""
+    active = {n for n, s in scr.items() if s}
+    return {i for i, out in panels().items() if out in active}
+
+
+def restart_panel():
+    time.sleep(1)                        # let the panel take in the new screens first
+    subprocess.Popen(['xfce4-panel', '-r'], stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+shown = None                             # visible_panels() after the last apply()
+
+
 def apply():
+    global shown
     st = load()
     closed = lid_closed()
     scr = screens()
@@ -202,6 +222,10 @@ def apply():
 
     scr = screens()
     dedupe_panels(scr)
+    now = visible_panels(scr)
+    if shown is not None and now != shown:
+        restart_panel()
+    shown = now
     active = [n for n, s in scr.items() if s]
     builtin = next((n for n in active if n.startswith(BUILTIN)), None)
     if builtin:

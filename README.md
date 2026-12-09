@@ -47,7 +47,7 @@ All scripts are in `home/.local/bin/`.
 | `mac-gestures`, `win-key` | Three and four finger touchpad gestures, Task View, Alt+Tab and Windows-key snapping. Screens are in `home/.local/share/mac-gestures/`. |
 | `volume-hud`, `volume-key` | Volume popup for the volume keys (the keys run the tiny `volume-key`, which passes the press to the popup running inside `cc-tray`). |
 | `dock-preview-center` | Centres dock window previews over their icon. |
-| `touch-to-laptop` | Keeps the touchscreen on the laptop's own screen when a monitor is attached. With the lid closed it switches off the touchscreen (no phantom touches) and, with a monitor attached, the laptop screen. When mirrored, it hides the duplicate top bar and dock. |
+| `touch-to-laptop` | Keeps the touchscreen on the laptop's own screen when a monitor is attached. With the lid closed it switches off the touchscreen (no phantom touches) and, with a monitor attached, the laptop screen. When mirrored, it hides the duplicate top bar and dock. When a screen goes off or comes back it restarts the panel once, so the top bar keeps sliding in. |
 | `dock-recents` | Supplies "recent items" for the dock's right-click menu. |
 | `lite-updates`, `lite-update-tray-autohide` | Gives the updates window the right dock icon; shows the update icon only when there are updates. |
 | `blueman-tray-blocker` | Stops a second Bluetooth icon appearing. |
@@ -75,7 +75,8 @@ Other settings:
 `greeter/` holds a macOS-style login screen for LightDM: big date and time at the top, your
 picture and a round password field at the bottom, Sleep / Restart / Shut Down buttons, battery and
 Wi-Fi at the top right. A wrong password shakes the field. The same screen is used to lock the
-screen (through `light-locker`), like on a Mac.
+screen (through `light-locker`), like on a Mac. With the lid closed and a monitor attached, the
+password field is on the monitor.
 
 - Try it in a window first, nothing changes: `sh greeter/try.sh [wallpaper.jpg]`
 - Install on its own: `sudo sh greeter/setup.sh [wallpaper.jpg]` (the installer does this for you)

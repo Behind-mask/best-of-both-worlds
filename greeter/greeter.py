@@ -9,6 +9,7 @@ locked (light-locker asks LightDM for a greeter with the lock hint).
   greeter.py --preview [lock|login] [--fullscreen]
                           show it in a normal window with a pretend LightDM
 """
+import glob
 import math
 import os
 import sys
@@ -357,6 +358,32 @@ def power(action):
 
 
 # ---------------------------------------------------------------- the screen
+BUILTIN = ('eDP', 'LVDS', 'DSI')       # the laptop's own screen
+
+
+def lid_closed():
+    for p in glob.glob('/proc/acpi/button/lid/*/state'):
+        try:
+            with open(p) as f:
+                if 'closed' in f.read():
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def main_monitor(display, mons):
+    """The screen that gets the clock, picture and password box: the primary one, unless
+    the lid is closed and a monitor is attached. The login/lock screen runs on a fresh X
+    server where the laptop screen is still on (and usually primary) behind the lid."""
+    primary = display.get_primary_monitor() or mons[0]
+    if lid_closed():
+        ext = [m for m in mons if not (m.get_model() or '').startswith(BUILTIN)]
+        if ext and (primary.get_model() or '').startswith(BUILTIN):
+            return max(ext, key=lambda m: m.get_geometry().width * m.get_geometry().height)
+    return primary
+
+
 class LoginScreen:
     def __init__(self, greeter, users, preview=False, fullscreen=True):
         self.g = greeter
@@ -373,10 +400,14 @@ class LoginScreen:
 
         display = Gdk.Display.get_default()
         mons = [display.get_monitor(i) for i in range(display.get_n_monitors())]
-        primary = display.get_primary_monitor() or mons[0]
+        primary = main_monitor(display, mons)
+        pg = primary.get_geometry()
         self.windows = []
         for m in mons:
             geo = m.get_geometry()
+            if m is not primary and (geo.x, geo.y, geo.width, geo.height) == \
+                    (pg.x, pg.y, pg.width, pg.height):
+                continue             # mirrors the main screen: its window would cover the password box
             if preview:
                 if m is not primary:
                     continue
@@ -753,8 +784,7 @@ def main():
         assert Gdk.Display.get_default() is not None, 'no display'
         setup_style()
         d = Gdk.Display.get_default()
-        m = d.get_primary_monitor() or d.get_monitor(0)
-        g = m.get_geometry()
+        g = main_monitor(d, [d.get_monitor(i) for i in range(d.get_n_monitors())]).get_geometry()
         load_wallpaper(g.width, g.height)
         return 0
 
