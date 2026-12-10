@@ -101,7 +101,8 @@ apply the change. Set by one line in `~/.bashrc` (`KUBE_EDITOR`).
 ## Dock changes
 
 `docklike/macos-dock.patch` changes xfce4-docklike-plugin 0.5.1-2: bigger previews for small windows,
-recent items on right-click, and media buttons on previews. It is under the plugin's own licence
+recent items on right-click, media buttons on previews, and an icon that hops (macOS style) when
+its app asks for attention, such as a new Teams message. It is under the plugin's own licence
 (`docklike/COPYING`, authors in `docklike/AUTHORS`).
 
 The installer applies it to the sources kept in `docklike/` and builds the package on your computer.

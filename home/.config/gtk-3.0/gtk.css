@@ -34,6 +34,14 @@ plug.docklike-shelf {
 #docklike-48 button:hover image { -gtk-icon-transform: scale(1.0) translateY(-3px); }
 #docklike-23 button:active image,
 #docklike-48 button:active image { -gtk-icon-transform: scale(0.75); transition: -gtk-icon-transform 90ms ease-in; }
+/* An app asking for attention (new message...): its icon hops three times, macOS style */
+@keyframes dock-hop {
+  0%   { -gtk-icon-transform: scale(0.82) translateY(0); }
+  45%  { -gtk-icon-transform: scale(0.82) translateY(-11px); }
+  100% { -gtk-icon-transform: scale(0.82) translateY(0); }
+}
+#docklike-23 button.dock-attention image,
+#docklike-48 button.dock-attention image { animation: dock-hop 550ms ease-in-out 3; }
 
 /* Window title list that pops up above dock icons */
 .xfce-docklike-window,

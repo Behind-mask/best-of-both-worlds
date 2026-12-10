@@ -1,6 +1,12 @@
---- a/debian/changelog	2026-03-27 05:45:36.000000000 +0530
-+++ b/debian/changelog	2026-12-04 23:03:58.100168289 +0530
-@@ -1,3 +1,27 @@
+--- a/debian/changelog
++++ b/debian/changelog
+@@ -1,3 +1,33 @@
++xfce4-docklike-plugin (0.5.1-2+bounce2) resolute; urgency=medium
++
++  * Dock icon hops (macOS style) when one of its windows asks for attention.
++
++ -- local build <local@localhost>  Thu, 10 Dec 2026 10:30:00 +0530
++
 +xfce4-docklike-plugin (0.5.1-2+media2) resolute; urgency=medium
 +
 +  * Hide the media buttons when the player holds no media (stopped/empty).
@@ -28,10 +34,60 @@
  xfce4-docklike-plugin (0.5.1-2) unstable; urgency=medium
  
    * Add d/docs file
-diff -ruN -x '*.bak*' -x '*.orig' a/src/Group.cpp b/src/Group.cpp
---- a/src/Group.cpp	2026-03-02 17:41:41.000000000 +0530
-+++ b/src/Group.cpp	2026-12-04 18:37:26.293233739 +0530
-@@ -851,11 +851,108 @@
+--- a/src/Group.cpp
++++ b/src/Group.cpp
+@@ -215,6 +215,7 @@
+ 
+ Group::~Group()
+ {
++	stopBounce();
+ 	mLeaveTimeout.stop();
+ 	mMenuShowTimeout.stop();
+ 
+@@ -301,6 +302,34 @@
+ 	});
+ }
+ 
++static const guint BOUNCE_MS = 1650; // three hops of 550 ms (the animation is in gtk.css)
++
++void Group::bounce()
++{
++	if (mBounceTimeout != 0 || mActive || !gtk_widget_get_visible(mButton))
++		return;
++	xfce_panel_plugin_block_autohide(Plugin::mXfPlugin, TRUE); // bring a hidden dock up while it hops
++	Help::Gtk::cssClassAdd(mButton, "dock-attention");
++	mBounceTimeout = g_timeout_add(BOUNCE_MS,
++		+[](gpointer me) -> gboolean {
++			((Group*)me)->mBounceTimeout = 0;
++			Help::Gtk::cssClassRemove(((Group*)me)->mButton, "dock-attention");
++			xfce_panel_plugin_block_autohide(Plugin::mXfPlugin, FALSE);
++			return G_SOURCE_REMOVE;
++		},
++		this);
++}
++
++void Group::stopBounce()
++{
++	if (mBounceTimeout == 0)
++		return;
++	g_source_remove(mBounceTimeout);
++	mBounceTimeout = 0;
++	Help::Gtk::cssClassRemove(mButton, "dock-attention");
++	xfce_panel_plugin_block_autohide(Plugin::mXfPlugin, FALSE);
++}
++
+ void Group::resize()
+ {
+ 	// TODO: set `min-width` / `min-height` CSS property on button?
+@@ -838,6 +867,7 @@
+ 	mActive = true;
+ 	setTopWindow(groupWindow);
+ 	Help::Gtk::cssClassAdd(mButton, "active_group");
++	stopBounce(); // you looked: stop hopping
+ }
+ 
+ void Group::onWindowUnactivate()
+@@ -851,11 +881,108 @@
  	mTopWindowIndex = mWindows.getIndex(groupWindow);
  }
  
@@ -140,10 +196,14 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/Group.cpp b/src/Group.cpp
  	{
  		GtkWidget* item = gtk_check_menu_item_new_with_label(mPinned ? _("Pinned to Dock") : _("Pin to Dock"));
  		gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), mPinned);
-diff -ruN -x '*.bak*' -x '*.orig' a/src/Group.hpp b/src/Group.hpp
---- a/src/Group.hpp	2026-03-02 17:41:41.000000000 +0530
-+++ b/src/Group.hpp	2026-12-04 18:37:26.293592705 +0530
-@@ -81,6 +81,7 @@
+--- a/src/Group.hpp
++++ b/src/Group.hpp
+@@ -78,9 +78,12 @@
+ 	void updateStyle();
+ 
+ 	void onDraw(cairo_t* cr);
++	void bounce();
++	void stopBounce();
  	void onWindowActivate(GroupWindow* groupWindow);
  	void onWindowUnactivate();
  	GtkWidget* buildContextMenu();
@@ -151,9 +211,19 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/Group.hpp b/src/Group.hpp
  	void onButtonPress(GdkEventButton* event);
  	void onButtonRelease(GdkEventButton* event);
  	void onMouseEnter();
-diff -ruN -x '*.bak*' -x '*.orig' a/src/GroupMenuItem.cpp b/src/GroupMenuItem.cpp
---- a/src/GroupMenuItem.cpp	2026-03-02 17:41:41.000000000 +0530
-+++ b/src/GroupMenuItem.cpp	2026-12-04 22:22:21.396234607 +0530
+@@ -112,6 +115,10 @@
+ 
+ 	Help::Gtk::Timeout mLeaveTimeout;
+ 	Help::Gtk::Timeout mMenuShowTimeout;
++
++	// macOS-style hop when a window asks for attention: the "dock-attention" CSS class
++	// (animated in gtk.css) is on the button while it hops
++	guint mBounceTimeout = 0;
+ };
+ 
+ #endif // GROUP_HPP
+--- a/src/GroupMenuItem.cpp
++++ b/src/GroupMenuItem.cpp
 @@ -22,6 +22,7 @@
  #endif
  
@@ -239,9 +309,8 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/GroupMenuItem.cpp b/src/GroupMenuItem.cp
  				gint scale_factor = gtk_widget_get_scale_factor(GTK_WIDGET(mPreview));
  				scale *= scale_factor;
  				thumbnail = gdk_pixbuf_scale_simple(pixbuf,
-diff -ruN -x '*.bak*' -x '*.orig' a/src/GroupMenuItem.hpp b/src/GroupMenuItem.hpp
---- a/src/GroupMenuItem.hpp	2026-03-02 17:41:41.000000000 +0530
-+++ b/src/GroupMenuItem.hpp	2026-12-04 22:22:21.395642054 +0530
+--- a/src/GroupMenuItem.hpp
++++ b/src/GroupMenuItem.hpp
 @@ -38,6 +38,7 @@
  	void updateLabel();
  	void updateIcon();
@@ -259,9 +328,28 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/GroupMenuItem.hpp b/src/GroupMenuItem.hp
  
  	Help::Gtk::Timeout mPreviewTimeout;
  };
-diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.cpp b/src/MediaBar.cpp
---- a/src/MediaBar.cpp	1970-01-01 05:30:00.000000000 +0530
-+++ b/src/MediaBar.cpp	2026-12-04 23:01:44.424347556 +0530
+--- a/src/GroupWindow.cpp
++++ b/src/GroupWindow.cpp
+@@ -145,6 +145,7 @@
+ 	bool onScreen = true;
+ 	bool onWorkspace = true;
+ 	bool onTasklist = !(mState & XfwWindowState::XFW_WINDOW_STATE_SKIP_TASKLIST);
++	bool wasUrgent = mState & XFW_WINDOW_STATE_URGENT;
+ 	mState = xfw_window_get_state(this->mXfwWindow);
+ 
+ 	if (Settings::onlyDisplayVisible)
+@@ -181,4 +182,9 @@
+ 		leaveGroup();
+ 
+ 	gtk_widget_show(GTK_WIDGET(mGroupMenuItem->mItem));
++
++	// a window asking for attention (new message, finished download...): hop its dock icon
++	if (!wasUrgent && (mState & XFW_WINDOW_STATE_URGENT) && mGroupAssociated
++		&& !(mState & XFW_WINDOW_STATE_ACTIVE))
++		mGroup->bounce();
+ }
+--- a/src/MediaBar.cpp
++++ b/src/MediaBar.cpp
 @@ -0,0 +1,217 @@
 +/* See MediaBar.hpp */
 +#include "MediaBar.hpp"
@@ -480,9 +568,8 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.cpp b/src/MediaBar.cpp
 +	gtk_widget_hide(bar);
 +	return false;
 +}
-diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.hpp b/src/MediaBar.hpp
---- a/src/MediaBar.hpp	1970-01-01 05:30:00.000000000 +0530
-+++ b/src/MediaBar.hpp	2026-12-04 22:22:21.351604616 +0530
+--- a/src/MediaBar.hpp
++++ b/src/MediaBar.hpp
 @@ -0,0 +1,25 @@
 +/* Small previous / play-pause / next pill drawn over a window preview, for windows
 + * whose application is playing media (MPRIS). Local addition. */
@@ -509,9 +596,8 @@ diff -ruN -x '*.bak*' -x '*.orig' a/src/MediaBar.hpp b/src/MediaBar.hpp
 +} // namespace MediaBar
 +
 +#endif // MEDIA_BAR_HPP
-diff -ruN -x '*.bak*' -x '*.orig' a/src/meson.build b/src/meson.build
---- a/src/meson.build	2026-03-02 17:41:41.000000000 +0530
-+++ b/src/meson.build	2026-12-04 22:22:21.395202934 +0530
+--- a/src/meson.build
++++ b/src/meson.build
 @@ -13,6 +13,8 @@
    'GroupWindow.hpp',
    'Helpers.cpp',

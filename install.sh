@@ -94,7 +94,7 @@ install_themes() {
   fi
 }
 
-# Builds the dock plugin with bigger previews, recent items and media buttons.
+# Builds the dock plugin with bigger previews, recent items, media buttons and the attention hop.
 build_dock() {  # prints nothing important; leaves the .deb in $WORK/dock
   local d="$WORK/dock"
   mkdir -p "$d" && tar -xf "$SRC/docklike/xfce4-docklike-plugin_0.5.1.orig.tar.xz" -C "$d" &&
@@ -108,7 +108,7 @@ install_dock() {
   local have
   have=$(dpkg-query -W -f='${Version}' xfce4-docklike-plugin 2>/dev/null)
   case $have in
-    *+media2) return 0 ;;
+    *+bounce2) return 0 ;;
     0.[0-4].*|0.5.0*|0.5.1*) ;;
     *) warn "dock plugin $have is newer than the patch; keeping the stock dock"; return 0 ;;
   esac
@@ -116,7 +116,7 @@ install_dock() {
   if sudo apt-get install -y build-essential debhelper meson pkgconf intltool libxi-dev libx11-dev \
        libice-dev libwnck-3-dev xfce4-dev-tools libxfce4ui-2-dev libxfce4panel-2.0-dev \
        libxfce4windowing-0-dev && (build_dock) &&
-     sudo apt-get install -y --allow-downgrades "$WORK"/dock/xfce4-docklike-plugin_*+media2_*.deb; then
+     sudo apt-get install -y --allow-downgrades "$WORK"/dock/xfce4-docklike-plugin_*+bounce2_*.deb; then
     [ -f "$STATE/dock-previous-version" ] || echo "$have" >"$STATE/dock-previous-version"
   else
     cp "$WORK/dock-build.log" "$STATE/" 2>/dev/null
