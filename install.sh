@@ -56,6 +56,7 @@ install_packages() {
     xfce4-screenshooter blueman network-manager-gnome python3-gi python3-gi-cairo python3-cairo
     python3-pil gir1.2-gtk-3.0 gir1.2-wnck-3.0 gir1.2-nm-1.0 libinput10 acl x11-utils
     pulseaudio-utils sound-theme-freedesktop curl light-locker gir1.2-lightdm-1
+    pipewire-audio   # sound through PipeWire (replaces PulseAudio): earbuds keep a good mic and sound
     gnome-software gnome-software-plugin-flatpak flatpak)   # the app store
   [ -n "$(find /usr/lib -name libwhiskermenu.so -print -quit 2>/dev/null)" ] ||
     pkgs+=(xfce4-whiskermenu-plugin)
@@ -167,7 +168,6 @@ install_files() {
       */anytype*.desktop) [ -x /opt/Anytype/anytype ] || continue ;;
       */lite-update-tray*) [ -x /usr/bin/lite-update-tray ] || continue ;;
       */lite-updates*) [ -x /usr/bin/lite-updates ] || continue ;;
-      .config/pulse/*) [ -f /etc/pulse/default.pa ] || continue ;;
     esac
     remember "$rel"
     case $rel in

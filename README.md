@@ -66,7 +66,11 @@ Other settings:
 - `.config/xfce4/`: top bar, dock, keyboard shortcuts, window manager and touchpad settings.
 - `.config/autostart/`: starts the helpers at login.
 - `.config/systemd/user/`: makes `mac-notify` the notification service.
-- `.config/pulse/default.pa`: Bluetooth earbuds switch to call mode when an app uses the microphone.
+- Sound goes through PipeWire (Ubuntu's own, it replaces PulseAudio). Bluetooth earbuds switch to
+  call mode whenever an app uses the mic, then back.
+- `.config/wireplumber/wireplumber.conf.d/51-bobw-bluetooth.conf`: earbuds play LDAC at a steady
+  330 kbps (the full 990 kbps breaks up on this laptop's Intel AC 3165 Bluetooth chip), and call
+  mode uses the narrowband codec, because the chip garbles the wideband (mSBC) one.
 - `.local/share/applications/`: launcher and icon changes (includes a crash fix for Anytype).
 - `etc/udev/rules.d/71-mac-gestures.rules`: lets gestures read the touchpad.
 
