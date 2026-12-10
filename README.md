@@ -44,6 +44,8 @@ All scripts are in `home/.local/bin/`.
 | `topbar-push` | Fades the hidden top bar in and moves maximized windows down to make room. |
 | `topbar-buttons-filter` | Hides the top-bar window buttons for apps that draw their own. With two screens, makes each bar's buttons and app menu act on the window of its own screen, and shows the name of that screen's app on the bar you are not using. |
 | `immersive-toggle` | Super+Ctrl+F hides a browser's toolbar, macOS full-screen style. |
+| `fullscreen-edges` | Top bar and dock work over full-screen apps too (any app: videos, F11, Teams): rest the pointer on the top or bottom edge and they slide in, move back into the app and it has the keyboard again. Leaves games and open menus alone. |
+| `teams-fix` | Runs at login. Teams (the teams-for-linux Flatpak) opens maximized instead of stuck in full screen, where it covers the top bar and dock, and without its small screen-share preview window, which turns into an endless mirror when made full screen. |
 | `mac-gestures`, `win-key` | Three and four finger touchpad gestures, Task View, Alt+Tab and Windows-key snapping. Screens are in `home/.local/share/mac-gestures/`. |
 | `volume-hud`, `volume-key` | Volume popup for the volume keys (the keys run the tiny `volume-key`, which passes the press to the popup running inside `cc-tray`). |
 | `dock-preview-center` | Centres dock window previews over their icon. |

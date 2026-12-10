@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+# Top bar and dock work over full-screen apps too (macOS style), in every app.
+# The window manager keeps the focused full-screen window above the top bar and dock, so
+# the pointer never reaches their hidden edge strips and they can't slide in. While a
+# full-screen window is in front, this watches the pointer: resting on the top or bottom
+# edge of that screen moves the focus to the desktop for a moment, which drops the
+# full-screen window under the bars, so they appear. Moving back into the app gives it
+# the focus again (unless you clicked something else meanwhile).
+# Leaves alone apps that hold the pointer (games) and open menus.
+# Sleeps when nothing is full screen; checks the pointer 10 times a second while something is.
+import ctypes, select, time
+
+X = ctypes.cdll.LoadLibrary('libX11.so.6')
+XR = ctypes.cdll.LoadLibrary('libXrandr.so.2')
+c_ul, c_int, c_uint, c_vp, c_long = ctypes.c_ulong, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_long
+
+X.XOpenDisplay.restype = c_vp
+X.XDefaultRootWindow.restype = c_ul; X.XDefaultRootWindow.argtypes = [c_vp]
+X.XInternAtom.restype = c_ul; X.XInternAtom.argtypes = [c_vp, ctypes.c_char_p, c_int]
+X.XGetWindowProperty.argtypes = [c_vp, c_ul, c_ul, c_long, c_long, c_int, c_ul,
+                                 ctypes.POINTER(c_ul), ctypes.POINTER(c_int), ctypes.POINTER(c_ul),
+                                 ctypes.POINTER(c_ul), ctypes.POINTER(ctypes.POINTER(c_ul))]
+X.XFree.argtypes = [c_vp]
+X.XSelectInput.argtypes = [c_vp, c_ul, c_long]
+X.XSendEvent.argtypes = [c_vp, c_ul, c_int, c_long, c_vp]
+X.XFlush.argtypes = [c_vp]; X.XSync.argtypes = [c_vp, c_int]
+X.XPending.argtypes = [c_vp]; X.XNextEvent.argtypes = [c_vp, c_vp]
+X.XConnectionNumber.argtypes = [c_vp]
+X.XDisplayWidth.argtypes = [c_vp, c_int]; X.XDisplayHeight.argtypes = [c_vp, c_int]
+X.XQueryPointer.argtypes = [c_vp, c_ul, ctypes.POINTER(c_ul), ctypes.POINTER(c_ul)] + \
+    [ctypes.POINTER(c_int)] * 4 + [ctypes.POINTER(c_uint)]
+X.XGrabPointer.argtypes = [c_vp, c_ul, c_int, c_uint, c_int, c_int, c_ul, c_ul, c_ul]
+X.XUngrabPointer.argtypes = [c_vp, c_ul]
+X.XSetErrorHandler.argtypes = [c_vp]
+
+
+class MonInfo(ctypes.Structure):
+    _fields_ = [('name', c_ul), ('primary', c_int), ('automatic', c_int), ('noutput', c_int),
+                ('x', c_int), ('y', c_int), ('width', c_int), ('height', c_int),
+                ('mwidth', c_int), ('mheight', c_int), ('outputs', c_vp)]
+
+
+XR.XRRGetMonitors.restype = ctypes.POINTER(MonInfo)
+XR.XRRGetMonitors.argtypes = [c_vp, c_ul, c_int, ctypes.POINTER(c_int)]
+XR.XRRFreeMonitors.argtypes = [c_vp]
+
+# A window that closes between two calls must not kill us (default X error handler exits).
+ERR = ctypes.CFUNCTYPE(c_int, c_vp, c_vp)(lambda d, e: 0)
+X.XSetErrorHandler(ERR)
+
+dpy = c_vp(X.XOpenDisplay(None))
+if not dpy:
+    raise SystemExit('fullscreen-edges: no display')
+root = X.XDefaultRootWindow(dpy)
+A = lambda n: X.XInternAtom(dpy, n, 0)
+ACTIVE, CLIENTS, STATE = A(b'_NET_ACTIVE_WINDOW'), A(b'_NET_CLIENT_LIST'), A(b'_NET_WM_STATE')
+FULLSCREEN, HIDDEN = A(b'_NET_WM_STATE_FULLSCREEN'), A(b'_NET_WM_STATE_HIDDEN')
+WTYPE, DESKTOP = A(b'_NET_WM_WINDOW_TYPE'), A(b'_NET_WM_WINDOW_TYPE_DESKTOP')
+PROPERTY_CHANGE = 1 << 22
+
+EDGE = 2          # pixels from the screen edge that count as "at the edge"
+DWELL = 0.15      # seconds the pointer rests there first (passing by does nothing)
+TOP_ZONE = 45     # top bar (30) plus a little: below this the pointer is back in the app
+BOTTOM_ZONE = 95  # dock (64) plus its gap
+
+
+def prop(w, atom):
+    t, f, n, after = c_ul(), c_int(), c_ul(), c_ul()
+    data = ctypes.POINTER(c_ul)()
+    if X.XGetWindowProperty(dpy, w, atom, 0, 1024, 0, 0, ctypes.byref(t), ctypes.byref(f),
+                            ctypes.byref(n), ctypes.byref(after), ctypes.byref(data)) != 0 or not data:
+        return []
+    out = [data[i] for i in range(n.value)]
+    X.XFree(data)
+    return out
+
+
+def active():
+    v = prop(root, ACTIVE)
+    return v[0] if v else 0
+
+
+def is_fullscreen(w):
+    st = prop(w, STATE) if w else []
+    return FULLSCREEN in st and HIDDEN not in st
+
+
+def pointer():
+    r, c = c_ul(), c_ul(); rx, ry, wx, wy = c_int(), c_int(), c_int(), c_int(); m = c_uint()
+    X.XQueryPointer(dpy, root, ctypes.byref(r), ctypes.byref(c), ctypes.byref(rx), ctypes.byref(ry),
+                    ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(m))
+    return rx.value, ry.value, m.value & 0x1F00    # mouse buttons only (not Num Lock etc.)
+
+
+def monitor_at(x, y):
+    n = c_int()
+    m = XR.XRRGetMonitors(dpy, root, 1, ctypes.byref(n))
+    mons = [(m[i].x, m[i].y, m[i].width, m[i].height) for i in range(n.value)] if m else []
+    if m:
+        XR.XRRFreeMonitors(m)
+    mons = mons or [(0, 0, X.XDisplayWidth(dpy, 0), X.XDisplayHeight(dpy, 0))]
+    return next((mo for mo in mons if mo[0] <= x < mo[0] + mo[2] and mo[1] <= y < mo[1] + mo[3]), mons[0])
+
+
+def pointer_held():
+    """True when some app holds the pointer (a game, an open menu, a drag)."""
+    if X.XGrabPointer(dpy, root, 0, 0, 1, 1, 0, 0, 0) != 0:     # 0 = GrabSuccess
+        return True
+    X.XUngrabPointer(dpy, 0)
+    X.XFlush(dpy)
+    return False
+
+
+class ClientMessage(ctypes.Structure):
+    _fields_ = [('type', c_int), ('serial', c_ul), ('send_event', c_int), ('display', c_vp),
+                ('window', c_ul), ('message_type', c_ul), ('format', c_int), ('l', c_long * 5)]
+
+
+def activate(w):
+    e = ClientMessage(type=33, send_event=1, display=dpy, window=w, message_type=ACTIVE, format=32)
+    e.l[0] = 2        # source: pager, so the window manager always obeys
+    X.XSendEvent(dpy, root, 0, (1 << 19) | (1 << 20), ctypes.byref(e))
+    X.XFlush(dpy)
+
+
+def desktop_window():
+    return next((w for w in prop(root, CLIENTS) if DESKTOP in prop(w, WTYPE)), 0)
+
+
+def drain():
+    ev = (c_long * 32)()
+    while X.XPending(dpy):
+        X.XNextEvent(dpy, ev)
+
+
+X.XSelectInput(dpy, root, PROPERTY_CHANGE)
+fd = X.XConnectionNumber(dpy)
+parked = None       # (full-screen window we moved the focus away from, its screen, what got the focus)
+since = None        # when the pointer arrived at the edge
+watched = 0
+
+while True:
+    drain()
+    w = active()
+    if w and w != watched:
+        X.XSelectInput(dpy, w, PROPERTY_CHANGE)   # wake up when it enters or leaves full screen
+        watched = w
+
+    if parked:
+        fs, (mx, my, mw, mh), desk = parked
+        x, y, buttons = pointer()
+        if w not in (desk, 0) or not is_fullscreen(fs):
+            parked = None                          # something else was clicked, or full screen ended
+        elif mx <= x < mx + mw and my + TOP_ZONE < y < my + mh - BOTTOM_ZONE \
+                and not buttons and not pointer_held():
+            activate(fs)                           # back in the app: give it the focus again
+            parked = None
+        X.XFlush(dpy)
+        time.sleep(0.1)
+        continue
+
+    if is_fullscreen(w):
+        x, y, buttons = pointer()
+        mx, my, mw, mh = monitor_at(x, y)
+        at_edge = mx <= x < mx + mw and (y < my + EDGE or y >= my + mh - EDGE)
+        if at_edge and not buttons:
+            since = since or time.monotonic()
+            if time.monotonic() - since >= DWELL and not pointer_held():
+                desk = desktop_window()
+                if desk:
+                    activate(desk)
+                    parked = (w, (mx, my, mw, mh), desk)
+                since = None
+        else:
+            since = None
+        time.sleep(0.1)
+        continue
+
+    since = None
+    select.select([fd], [], [])                    # nothing full screen: sleep until focus/state changes

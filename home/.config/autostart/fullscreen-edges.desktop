@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Top bar and dock over full-screen apps
+Comment=Pushing the pointer to the top or bottom edge shows the top bar and dock over full-screen apps too
+Exec=@HOME@/.local/bin/fullscreen-edges
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

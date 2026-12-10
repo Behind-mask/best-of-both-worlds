@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Teams fixes
+Comment=Teams opens without full screen (so the top bar and dock work) and without the broken screen-share preview
+Exec=@HOME@/.local/bin/teams-fix
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

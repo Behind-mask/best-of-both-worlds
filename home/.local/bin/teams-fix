@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+# Runs at every login, before Teams (the teams-for-linux Flatpak) is opened:
+# - Teams opens maximized, not in full screen. A full-screen Teams window stays above
+#   the top bar and dock, so they can't slide in. Teams remembers full screen (for
+#   example after a full-screen screen share) and would otherwise come back in it.
+# - Turns off Teams' small "you are sharing" preview window. It shows your screen, so
+#   in full screen it shows itself over and over and the screen looks broken.
+import json, os
+
+DIR = os.path.expanduser('~/.var/app/com.github.IsmaelMartinez.teams_for_linux/config/teams-for-linux')
+
+
+def update(name, change):
+    path = os.path.join(DIR, name)
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError):
+        return                       # unreadable: leave it alone
+    if not isinstance(data, dict):
+        return
+    before = json.dumps(data, sort_keys=True)
+    change(data)
+    if json.dumps(data, sort_keys=True) == before:
+        return
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(data, f, indent=2)
+        f.write('\n')
+    os.replace(tmp, path)
+
+
+def no_preview(c):
+    c.setdefault('screenSharing', {})['thumbnail'] = {'enabled': False, 'alwaysOnTop': False}
+
+
+def not_fullscreen(w):
+    if w.get('isFullScreen'):
+        w['isFullScreen'] = False
+        w['isMaximized'] = True
+
+
+if os.path.isdir(DIR):               # only when Teams is installed and has been opened once
+    update('config.json', no_preview)
+    if os.path.exists(os.path.join(DIR, 'window-state.json')):
+        update('window-state.json', not_fullscreen)
