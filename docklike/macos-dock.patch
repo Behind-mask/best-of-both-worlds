@@ -1,9 +1,11 @@
 --- a/debian/changelog
 +++ b/debian/changelog
-@@ -1,3 +1,33 @@
-+xfce4-docklike-plugin (0.5.1-2+bounce2) resolute; urgency=medium
+@@ -1,3 +1,35 @@
++xfce4-docklike-plugin (0.5.1-2+bounce3) resolute; urgency=medium
 +
-+  * Dock icon hops (macOS style) when one of its windows asks for attention.
++  * Dock icon hops (macOS style) when one of its windows asks for attention:
++    over a hidden dock only the icon peeks up; in a shown dock it keeps
++    hopping until the app is attended to.
 +
 + -- local build <local@localhost>  Thu, 10 Dec 2026 10:30:00 +0530
 +
@@ -40,54 +42,199 @@
  
  Group::~Group()
  {
-+	stopBounce();
++	stopAttention();
  	mLeaveTimeout.stop();
  	mMenuShowTimeout.stop();
  
-@@ -301,6 +302,34 @@
+@@ -255,6 +256,7 @@
+ 	if (!mWindowsCount)
+ 		Help::Gtk::cssClassRemove(mButton, "open_group");
+ 
++	updateAttention();
+ 	gtk_widget_queue_draw(mButton);
+ }
+ 
+@@ -301,6 +303,171 @@
  	});
  }
  
-+static const guint BOUNCE_MS = 1650; // three hops of 550 ms (the animation is in gtk.css)
++static const double PEEK_HOP_SECONDS = 0.55; // one hop of the icon peeking over a hidden dock
++static const int PEEK_HOPS = 3;
 +
-+void Group::bounce()
++// Is the dock (not tucked away by autohide) on its screen?
++bool Group::isDockOnScreen()
 +{
-+	if (mBounceTimeout != 0 || mActive || !gtk_widget_get_visible(mButton))
++	GdkWindow* w = gtk_widget_get_window(mButton);
++	if (w == nullptr || !gtk_widget_get_mapped(mButton))
++		return false;
++	int x, y;
++	gdk_window_get_origin(w, &x, &y);
++	GtkAllocation a;
++	gtk_widget_get_allocation(mButton, &a);
++	GdkRectangle mon;
++	gdk_monitor_get_geometry(gdk_display_get_monitor_at_window(Plugin::mDisplay, w), &mon);
++	int cx = x + a.x + a.width / 2, cy = y + a.y + a.height / 2;
++	return cx >= mon.x && cx < mon.x + mon.width && cy >= mon.y && cy < mon.y + mon.height;
++}
++
++void Group::updateAttention()
++{
++	bool want = false;
++	mWindows.forEach([&want](GroupWindow* w) -> void {
++		if (w->getState(XFW_WINDOW_STATE_URGENT) && !w->getState(XFW_WINDOW_STATE_ACTIVE))
++			want = true;
++	});
++	if (want == mAttention)
 +		return;
-+	xfce_panel_plugin_block_autohide(Plugin::mXfPlugin, TRUE); // bring a hidden dock up while it hops
-+	Help::Gtk::cssClassAdd(mButton, "dock-attention");
-+	mBounceTimeout = g_timeout_add(BOUNCE_MS,
-+		+[](gpointer me) -> gboolean {
-+			((Group*)me)->mBounceTimeout = 0;
-+			Help::Gtk::cssClassRemove(((Group*)me)->mButton, "dock-attention");
-+			xfce_panel_plugin_block_autohide(Plugin::mXfPlugin, FALSE);
-+			return G_SOURCE_REMOVE;
++	if (!want)
++	{
++		stopAttention();
++		return;
++	}
++	mAttention = true;
++	if (!isDockOnScreen())
++		startPeek();
++	// while it lasts, watch whether the dock is shown: hop in it only then
++	mAttentionPoll = g_timeout_add(200,
++		+[](gpointer data) -> gboolean {
++			Group* me = (Group*)data;
++			bool on = me->isDockOnScreen();
++			if (on)
++				me->stopPeek();
++			if (on != me->mHopping)
++			{
++				me->mHopping = on;
++				if (on)
++					Help::Gtk::cssClassAdd(me->mButton, "dock-attention");
++				else
++					Help::Gtk::cssClassRemove(me->mButton, "dock-attention");
++			}
++			return G_SOURCE_CONTINUE;
 +		},
 +		this);
 +}
 +
-+void Group::stopBounce()
++void Group::stopAttention()
 +{
-+	if (mBounceTimeout == 0)
++	mAttention = false;
++	if (mAttentionPoll != 0)
++		g_source_remove(mAttentionPoll);
++	mAttentionPoll = 0;
++	if (mHopping)
++		Help::Gtk::cssClassRemove(mButton, "dock-attention");
++	mHopping = false;
++	stopPeek();
++}
++
++// A copy of the icon in a small see-through window that hops up from the screen edge
++// over the hidden dock, where the icon would be; clicks go through it.
++void Group::startPeek()
++{
++	if (mPeekWindow != nullptr)
 +		return;
-+	g_source_remove(mBounceTimeout);
-+	mBounceTimeout = 0;
-+	Help::Gtk::cssClassRemove(mButton, "dock-attention");
-+	xfce_panel_plugin_block_autohide(Plugin::mXfPlugin, FALSE);
++	XfceScreenPosition pos = xfce_panel_plugin_get_screen_position(Plugin::mXfPlugin);
++	if (!xfce_screen_position_is_bottom(pos))
++		return;
++	GdkWindow* w = gtk_widget_get_window(mButton);
++	if (w == nullptr)
++		return;
++	int x, y;
++	gdk_window_get_origin(w, &x, &y);
++	GtkAllocation a;
++	gtk_widget_get_allocation(mButton, &a);
++	GdkRectangle mon;
++	gdk_monitor_get_geometry(gdk_display_get_monitor_at_window(Plugin::mDisplay, w), &mon);
++
++	mPeekSize = MAX(16, (int)(Dock::mIconSize * 0.82));
++	mPeekX = x + a.x + (a.width - mPeekSize) / 2;
++	mPeekBottom = mon.y + mon.height;
++
++	mPeekWindow = gtk_window_new(GTK_WINDOW_POPUP);
++	GdkVisual* visual = gdk_screen_get_rgba_visual(gtk_widget_get_screen(mPeekWindow));
++	if (visual != nullptr)
++		gtk_widget_set_visual(mPeekWindow, visual);
++	gtk_widget_set_app_paintable(mPeekWindow, TRUE);
++	g_signal_connect(G_OBJECT(mPeekWindow), "draw",
++		G_CALLBACK(+[](GtkWidget* widget, cairo_t* cr, gpointer) -> gboolean {
++			cairo_save(cr);
++			cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++			cairo_set_source_rgba(cr, 0, 0, 0, 0);
++			cairo_paint(cr);
++			cairo_restore(cr);
++			return FALSE;
++		}),
++		nullptr);
++
++	GtkWidget* image;
++	if (mIconPixbuf != nullptr)
++	{
++		gint scale = gtk_widget_get_scale_factor(mButton);
++		GdkPixbuf* scaled = gdk_pixbuf_scale_simple(mIconPixbuf, mPeekSize * scale, mPeekSize * scale, GDK_INTERP_BILINEAR);
++		cairo_surface_t* surface = gdk_cairo_surface_create_from_pixbuf(scaled, scale, nullptr);
++		image = gtk_image_new_from_surface(surface);
++		cairo_surface_destroy(surface);
++		g_object_unref(scaled);
++	}
++	else
++	{
++		const gchar* name = nullptr;
++		if (gtk_image_get_storage_type(GTK_IMAGE(mImage)) == GTK_IMAGE_ICON_NAME)
++			gtk_image_get_icon_name(GTK_IMAGE(mImage), &name, nullptr);
++		image = gtk_image_new_from_icon_name(name ? name : "application-x-executable", GTK_ICON_SIZE_BUTTON);
++		gtk_image_set_pixel_size(GTK_IMAGE(image), mPeekSize);
++	}
++	gtk_container_add(GTK_CONTAINER(mPeekWindow), image);
++	gtk_window_set_default_size(GTK_WINDOW(mPeekWindow), mPeekSize, mPeekSize);
++	gtk_window_move(GTK_WINDOW(mPeekWindow), mPeekX, mPeekBottom);
++	gtk_widget_realize(mPeekWindow);
++	cairo_region_t* none = cairo_region_create();
++	gdk_window_input_shape_combine_region(gtk_widget_get_window(mPeekWindow), none, 0, 0);
++	cairo_region_destroy(none);
++	gtk_widget_show_all(mPeekWindow);
++
++	mPeekStart = g_get_monotonic_time();
++	mPeekTimer = g_timeout_add(16,
++		+[](gpointer me) -> gboolean { return ((Group*)me)->onPeekFrame(); },
++		this);
++}
++
++gboolean Group::onPeekFrame()
++{
++	double t = (g_get_monotonic_time() - mPeekStart) / 1e6;
++	if (t >= PEEK_HOP_SECONDS * PEEK_HOPS)
++	{
++		mPeekTimer = 0; // G_SOURCE_REMOVE drops the timer
++		stopPeek();
++		return G_SOURCE_REMOVE;
++	}
++	double f = fmod(t, PEEK_HOP_SECONDS) / PEEK_HOP_SECONDS; // 0..1 within a hop
++	double lift = (mPeekSize + 10) * sin(M_PI * f);           // up from below the edge, then back
++	gtk_window_move(GTK_WINDOW(mPeekWindow), mPeekX, mPeekBottom - (int)lift);
++	return G_SOURCE_CONTINUE;
++}
++
++void Group::stopPeek()
++{
++	if (mPeekTimer != 0)
++		g_source_remove(mPeekTimer);
++	mPeekTimer = 0;
++	if (mPeekWindow != nullptr)
++		gtk_widget_destroy(mPeekWindow);
++	mPeekWindow = nullptr;
 +}
 +
  void Group::resize()
  {
  	// TODO: set `min-width` / `min-height` CSS property on button?
-@@ -838,6 +867,7 @@
+@@ -838,6 +1005,7 @@
  	mActive = true;
  	setTopWindow(groupWindow);
  	Help::Gtk::cssClassAdd(mButton, "active_group");
-+	stopBounce(); // you looked: stop hopping
++	updateAttention(); // you looked: stop hopping
  }
  
  void Group::onWindowUnactivate()
-@@ -851,11 +881,108 @@
+@@ -851,11 +1019,108 @@
  	mTopWindowIndex = mWindows.getIndex(groupWindow);
  }
  
@@ -198,12 +345,16 @@
  		gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), mPinned);
 --- a/src/Group.hpp
 +++ b/src/Group.hpp
-@@ -78,9 +78,12 @@
+@@ -78,9 +78,16 @@
  	void updateStyle();
  
  	void onDraw(cairo_t* cr);
-+	void bounce();
-+	void stopBounce();
++	void updateAttention();
++	void stopAttention();
++	bool isDockOnScreen();
++	void startPeek();
++	void stopPeek();
++	gboolean onPeekFrame();
  	void onWindowActivate(GroupWindow* groupWindow);
  	void onWindowUnactivate();
  	GtkWidget* buildContextMenu();
@@ -211,14 +362,22 @@
  	void onButtonPress(GdkEventButton* event);
  	void onButtonRelease(GdkEventButton* event);
  	void onMouseEnter();
-@@ -112,6 +115,10 @@
+@@ -112,6 +119,18 @@
  
  	Help::Gtk::Timeout mLeaveTimeout;
  	Help::Gtk::Timeout mMenuShowTimeout;
 +
-+	// macOS-style hop when a window asks for attention: the "dock-attention" CSS class
-+	// (animated in gtk.css) is on the button while it hops
-+	guint mBounceTimeout = 0;
++	// macOS-style hop when a window asks for attention (new message...).
++	// Dock hidden: only the icon peeks up from the screen edge, three hops.
++	// Dock shown: the icon keeps hopping ("dock-attention" CSS class, animated in gtk.css)
++	// until you attend to the app. Nothing runs while no app asks for attention.
++	bool mAttention = false;
++	bool mHopping = false;
++	guint mAttentionPoll = 0;
++	GtkWidget* mPeekWindow = nullptr;
++	guint mPeekTimer = 0;
++	gint64 mPeekStart = 0;
++	int mPeekX = 0, mPeekBottom = 0, mPeekSize = 0;
  };
  
  #endif // GROUP_HPP
@@ -338,15 +497,14 @@
  	mState = xfw_window_get_state(this->mXfwWindow);
  
  	if (Settings::onlyDisplayVisible)
-@@ -181,4 +182,9 @@
+@@ -181,4 +182,8 @@
  		leaveGroup();
  
  	gtk_widget_show(GTK_WIDGET(mGroupMenuItem->mItem));
 +
 +	// a window asking for attention (new message, finished download...): hop its dock icon
-+	if (!wasUrgent && (mState & XFW_WINDOW_STATE_URGENT) && mGroupAssociated
-+		&& !(mState & XFW_WINDOW_STATE_ACTIVE))
-+		mGroup->bounce();
++	if (mGroupAssociated && (wasUrgent || (mState & XFW_WINDOW_STATE_URGENT)))
++		mGroup->updateAttention();
  }
 --- a/src/MediaBar.cpp
 +++ b/src/MediaBar.cpp
