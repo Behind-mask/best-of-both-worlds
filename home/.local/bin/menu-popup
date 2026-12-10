@@ -1,0 +1,16 @@
+#!/bin/sh
+# Super key: open the start menu on a top bar that is actually showing.
+# xfce4-popup-whiskermenu on its own opens the first menu in the panel settings: the
+# laptop screen's one. With the lid closed that top bar isn't running, so nothing opened.
+active=$(xrandr --listmonitors 2>/dev/null | awk 'NR>1 {print $NF}')
+for p in $(xfconf-query -c xfce4-panel -p /panels 2>/dev/null | grep -E '^[0-9]+$'); do
+  out=$(xfconf-query -c xfce4-panel -p "/panels/panel-$p/output-name" 2>/dev/null)
+  # a panel without a screen name shows on the main screen; "~mirrored" ones are hidden
+  [ -z "$out" ] || echo "$active" | grep -qxF "$out" || continue
+  for id in $(xfconf-query -c xfce4-panel -p "/panels/panel-$p/plugin-ids" 2>/dev/null | grep -E '^[0-9]+$'); do
+    if [ "$(xfconf-query -c xfce4-panel -p "/plugins/plugin-$id" 2>/dev/null)" = whiskermenu ]; then
+      exec xfce4-popup-whiskermenu -i "$id" "$@"
+    fi
+  done
+done
+exec xfce4-popup-whiskermenu "$@"

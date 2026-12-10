@@ -43,6 +43,7 @@ All scripts are in `home/.local/bin/`.
 | `mac-notify` | macOS-style notification banners, including battery, charger, Wi-Fi and Bluetooth messages. |
 | `topbar-push` | Fades the hidden top bar in and moves maximized windows down to make room. |
 | `topbar-buttons-filter` | Hides the top-bar window buttons for apps that draw their own. With two screens, makes each bar's buttons and app menu act on the window of its own screen, and shows the name of that screen's app on the bar you are not using. |
+| `menu-popup` | Super key: opens the start menu on the top bar that is showing (on its own the menu key only knew the laptop screen's top bar, so with the lid closed nothing opened). |
 | `immersive-toggle` | Super+Ctrl+F hides a browser's toolbar, macOS full-screen style. |
 | `fullscreen-edges` | Top bar and dock work over full-screen apps too (any app: videos, F11, Teams): rest the pointer on the top or bottom edge and they slide in, move back into the app and it has the keyboard again. Leaves games and open menus alone. |
 | `teams-fix` | Runs at login. Teams (the teams-for-linux Flatpak) opens maximized instead of stuck in full screen, where it covers the top bar and dock, and without its small screen-share preview window, which turns into an endless mirror when made full screen. |
@@ -56,7 +57,8 @@ All scripts are in `home/.local/bin/`.
 | `mac-power` | macOS-style "Are you sure you want to shut down / restart / log out?" with a 60 second countdown, and the power-button dialog (Shut Down, Restart, Sleep, Log Out). Used by the menu, Ctrl+Alt+Delete and Shift+Super+Q. |
 | `power-key-watch` | Opens that dialog when the power button is pressed. |
 | `mac-lock` | Locks the screen with the macOS-style lock screen (Super+L, Ctrl+Super+Q, menu). |
-| `clipman-start` | Starts the clipboard manager with a small add-on (`clipman/clipman-style.c`, built at install) so the Super+V clipboard shows each copied item as its own rounded card, macOS style. |
+| `clipman-start` | Starts the clipboard manager with a small add-on (`clipman/clipman-style.c`, built at install) so the Super+V clipboard shows each copied item as its own rounded card, macOS style. It also keeps the clipboard working with the lid closed (Clipman used to quit after a minute when no top bar had a system tray) and starts Clipman again if it crashes. |
+| `clipboard-popup` | Super+V: starts Clipman first if it isn't running, then shows the clipboard. |
 | `app-uninstall` | "Uninstall…" in the right-click menu of every app in the menu. Finds out how the app was installed (apt package, Flatpak, Snap, or an AppImage/launcher of your own, which goes to the Trash), asks first, and removes it. Parts of the desktop are refused. The menu item comes from a small add-on (`menu-uninstall/menu-uninstall.c`, built at install) that only acts inside the menu. |
 | `network-settings` | "Network" in the menu and "Network Settings…" in Control Center: macOS-style list of Ethernet, Wi-Fi and VPN with a coloured status dot; click one for its address, router, DNS, speed and an on/off switch. "Advanced…" opens the full connection editor. |
 | `wallpaper-settings` | "Wallpaper" in the menu: pick the desktop picture and the lock screen picture separately. |

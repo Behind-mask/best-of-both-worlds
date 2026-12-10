@@ -13,7 +13,22 @@ if [ -f "$m" ]; then
   done
   for _ in 1 2 3 4 5 6 7 8 9 10; do running >/dev/null || break; sleep 0.5; done
   export GTK_MODULES="$m${GTK_MODULES:+:$GTK_MODULES}"
+  # also preloaded: keeps Clipman running with no system tray (see clipman-style.c)
+  pre="$m${LD_PRELOAD:+:$LD_PRELOAD}"
 else
+  pre=$LD_PRELOAD
   running >/dev/null && exit 0
 fi
-exec xfce4-clipman
+# Keep it running: if Clipman crashes, start it again (the clipboard used to just stop
+# working). Quitting it, or being stopped (theme-toggle restarts it), ends this loop.
+# At most 5 restarts in a row that each last under a minute, so a broken setup can't loop.
+quick=0
+while :; do
+  t=$(date +%s)
+  LD_PRELOAD=$pre xfce4-clipman; rc=$?
+  case $rc in 0|129|130|143) exit 0 ;; esac         # quit, or stopped on purpose
+  running >/dev/null && exit 0                      # another copy took over
+  [ $(( $(date +%s) - t )) -lt 60 ] && quick=$((quick + 1)) || quick=0
+  [ $quick -ge 5 ] && exit 1
+  sleep 1
+done
