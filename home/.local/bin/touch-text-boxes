@@ -1,0 +1,128 @@
+#!/usr/bin/python3 -I
+"""Lets the touch keyboard come up for text boxes in Chromium-based apps.
+
+Onboard learns that a text box was tapped through accessibility (AT-SPI). GTK apps
+always tell it; Chromium-based ones (Brave, Chrome, Edge, VS Code, Claude, Teams,
+Anytype...) only do when started with --force-renderer-accessibility. This adds that
+to their menu and dock launchers, as copies in ~/.local/share/applications (which
+win over the system ones), or to the launcher you already have there. Apps that are
+already open need to be closed and opened again. It costs a little CPU in those apps.
+
+  touch-text-boxes          add the flag (only on a computer with a touchscreen)
+  touch-text-boxes --undo   take it out again, removing the copies made here
+"""
+import glob
+import os
+import re
+import sys
+
+FLAG = "--force-renderer-accessibility"
+MARK = "X-BOBW-Touch-Copy=true"
+APPS = ["brave-browser.desktop", "com.brave.Browser.desktop", "google-chrome.desktop",
+        "com.google.Chrome.desktop", "chromium.desktop", "chromium-browser.desktop",
+        "org.chromium.Chromium.desktop", "microsoft-edge.desktop", "com.microsoft.Edge.desktop",
+        "code.desktop", "com.microsoft.VSCode.desktop", "com.visualstudio.code.desktop",
+        "com.anthropic.Claude.desktop", "claude-desktop.desktop", "anytype.desktop",
+        "com.github.IsmaelMartinez.teams_for_linux.desktop", "teams-for-linux.desktop",
+        "slack.desktop", "com.slack.Slack.desktop", "discord.desktop", "com.discordapp.Discord.desktop",
+        "obsidian.desktop", "md.obsidian.Obsidian.desktop", "signal-desktop.desktop",
+        "org.signal.Signal.desktop", "spotify.desktop", "com.spotify.Client.desktop"]
+
+HOME = os.path.expanduser("~")
+USER_DIR = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share"),
+                        "applications")
+DATA_DIRS = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") + [
+    os.path.join(HOME, ".local/share/flatpak/exports/share"), "/var/lib/flatpak/exports/share"]
+
+
+def has_touchscreen():
+    for f in glob.glob("/run/udev/data/c13:*"):
+        try:
+            if "ID_INPUT_TOUCHSCREEN=1" in open(f, errors="replace").read():
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def add_flag(line):
+    """One Exec= line with the flag put in right after the program (for Flatpak, after
+    the app id, where the app's own arguments go)."""
+    if FLAG in line or not line.startswith("Exec="):
+        return line
+    cmd = line[len("Exec="):].rstrip("\n")
+    m = re.search(r" @@[uUfF]?( |$)", cmd)
+    if m:
+        at = m.start()
+    else:
+        words = list(re.finditer(r"\S+", cmd))
+        i = 0
+        if words and os.path.basename(words[0].group()) == "env":
+            i = 1
+            while i < len(words) and "=" in words[i].group() and not words[i].group().startswith("-"):
+                i += 1
+        at = words[i].end() if i < len(words) else len(cmd)
+    return "Exec=" + cmd[:at] + " " + FLAG + cmd[at:] + "\n"
+
+
+def system_file(name):
+    for d in DATA_DIRS:
+        p = os.path.join(d, "applications", name)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def write(path, lines):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.writelines(lines)
+    os.replace(tmp, path)
+
+
+def add():
+    os.makedirs(USER_DIR, exist_ok=True)
+    for name in APPS:
+        mine = os.path.join(USER_DIR, name)
+        if os.path.isfile(mine):
+            lines = open(mine).readlines()
+            new = [add_flag(l) for l in lines]
+            if new != lines:
+                write(mine, new)
+                print("added to", mine)
+            continue
+        src = system_file(name)
+        if not src:
+            continue
+        lines = [add_flag(l) for l in open(src).readlines()]
+        for i, l in enumerate(lines):
+            if l.strip() == "[Desktop Entry]":
+                lines.insert(i + 1, MARK + "\n")
+                break
+        write(mine, lines)
+        print("copied", src, "to", mine)
+
+
+def undo():
+    for name in APPS:
+        mine = os.path.join(USER_DIR, name)
+        if not os.path.isfile(mine):
+            continue
+        lines = open(mine).readlines()
+        if MARK + "\n" in lines:
+            os.remove(mine)
+            print("removed", mine)
+            continue
+        new = [l.replace(" " + FLAG, "") if l.startswith("Exec=") else l for l in lines]
+        if new != lines:
+            write(mine, new)
+            print("took out of", mine)
+
+
+if __name__ == "__main__":
+    if "--undo" in sys.argv:
+        undo()
+    elif "--force" in sys.argv or has_touchscreen():
+        add()
+    else:
+        print("no touchscreen: nothing to do")

@@ -3,6 +3,8 @@
 STATE="$HOME/.local/share/bobw"
 [ -f "$STATE/files.list" ] || { echo "Best of Both Worlds is not installed here."; exit 1; }
 
+# Chromium-based apps' launchers: the accessibility flag out again (before the script goes)
+[ -x "$HOME/.local/bin/touch-text-boxes" ] && "$HOME/.local/bin/touch-text-boxes" --undo >/dev/null
 rm -rf "$STATE/pending"
 mkdir -p "$STATE/pending"
 : >"$STATE/remove.list"

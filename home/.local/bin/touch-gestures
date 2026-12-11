@@ -9,9 +9,13 @@
   3 fingers up / down   Task View / show the desktop (same as the touchpad)
   3 fingers sideways    switch apps (keep sliding to move, lift to choose)
   4 fingers sideways    switch desktops
+  slide over letters    on the touch keyboard: swipe typing (see swipe.py); taps and
+                        held keys go straight to the keyboard
   touching              hides the mouse pointer until the mouse or touchpad is used
   tablet posture        a text box tapped on the touchscreen brings up the on-screen keyboard
-                        (only when folded into a tablet or tent: see Posture)
+                        (only when folded into a tablet or tent: see Posture), and a keyboard
+                        button sits in the bottom-right corner for apps that don't say when
+                        a text box is tapped
 
 Everything else (tap, drag, scroll, pinch, two fingers) goes to the app exactly as
 before. How: an X "touch grab" shows us each touch first. Within a moment (the finger
@@ -28,6 +32,9 @@ LOGGING = "--log" in sys.argv
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 LOG = os.path.expanduser("~/.cache/touch-gestures.log")
 FIFO = os.path.join(RUNTIME, "win-snap.fifo")          # read by mac-gestures
+# Onboard reads this before it brings itself up for a text box (its auto-show setting
+# "tablet-mode-state-file", with the pattern "tablet"): "tablet" lets it come up.
+KEYBOARD_MODE = os.path.expanduser("~/.cache/touch-keyboard-mode")
 BIN = os.path.expanduser("~/.local/bin")
 
 # distances in screen pixels (this screen: about 6.4 per mm)
@@ -42,6 +49,8 @@ EDGE_TIME = 0.5      # ...within this time
 SIDE = 70            # 3/4 finger swipes: sideways travel before it counts
 UPDOWN = 90          # ...up or down
 STEP = 120           # ...further sideways travel per app in the switcher
+SWIPE_TYPE = 40      # on the touch keyboard: a finger sliding this far from a letter swipe-types
+KEY_WAIT = 0.3       # ...still after this long: a held key, Onboard's (accents, key repeat)
 
 
 def log(msg):
@@ -68,7 +77,10 @@ class Touch:
 
 class Recognizer:
     """Pure logic, no X: fed touches, it calls out.own(ids) / out.give(ids) to keep
-    or hand back touches, and out.swipe/step/done/edge/right_click/ring for actions."""
+    or hand back touches, and out.swipe/step/done/edge/right_click/ring for actions.
+    out.keyboard(x, y) says whether a touch starts on the touch keyboard: "letter",
+    "key" (any other key) or None; out.type_start/type_point/type_end get a swipe
+    over the letters."""
 
     def __init__(self, out):
         self.out = out
@@ -79,6 +91,7 @@ class Recognizer:
         self.mode = None         # None: deciding; pass, gesture, hold, edge: decided
         self.fingers = 0         # most fingers down at once in this touch session
         self.edge = self.screen = self.t2 = self.fired = None
+        self.kbd = None          # "letter" / "key": this session started on the touch keyboard
         self.mark = 0.0
 
     # -- helpers
@@ -121,10 +134,13 @@ class Recognizer:
         if not self.touches:
             self.reset()
             self.screen = screen
-            self.edge = self.edge_of(x, y)
+            self.kbd = self.out.keyboard(x, y)
+            self.edge = None if self.kbd else self.edge_of(x, y)
         t = self.touches[tid] = Touch(x, y, now)
         self.fingers = max(self.fingers, len(self.touches))
-        if self.mode == "pass":
+        if self.kbd and not self.mode and (self.kbd == "key" or len(self.touches) > 1):
+            self.decide("pass")              # the keyboard's own: no right-click, no delay
+        elif self.mode == "pass":
             t.decided = True
             self.out.give([tid])
         elif self.mode:
@@ -141,7 +157,14 @@ class Recognizer:
         if t is None:
             return
         t.x, t.y, t.seen = x, y, now
-        if self.mode is None:
+        if self.mode == "type":
+            self.out.type_point(x, y)
+        elif self.mode is None and self.kbd:
+            if t.moved() > SWIPE_TYPE:
+                self.decide("type")
+                self.out.type_start(t.x0, t.y0)
+                self.out.type_point(x, y)
+        elif self.mode is None:
             n = len(self.touches)
             if n == 1 and self.edge:
                 inward, along = self.inward(t)
@@ -176,6 +199,8 @@ class Recognizer:
         if self.mode is None:
             self.decide("pass")              # lifted before anything else: a tap
         del self.touches[tid]
+        if self.mode == "type" and not self.touches:
+            self.out.type_end()
         if not self.touches:
             if self.mode == "gesture" and self.fired in ("left", "right") and self.fingers == 3:
                 self.out.done()
@@ -192,6 +217,11 @@ class Recognizer:
         if len(self.touches) == 1:
             t = next(iter(self.touches.values()))
             held = now - t.t0
+            if self.kbd:
+                if held >= KEY_WAIT:
+                    self.decide("pass")      # a held key: Onboard's
+                    return None
+                return KEY_WAIT - held
             if t.moved() <= SLOP:
                 if held >= HOLD:
                     self.decide("hold")
@@ -264,7 +294,7 @@ class Posture:
             self.seen, self.since = seen, now
         elif seen != self.tablet and now - self.since >= 1.0:
             self.tablet = seen
-            log("posture: %s" % ("tablet" if seen else "laptop"))
+            log("posture: %s (accel %s)" % ("tablet" if seen else "laptop", v))
             return True
         return False
 
@@ -303,6 +333,16 @@ class DeviceInfo(C.Structure):
                 ("enabled", I), ("num_classes", I), ("classes", C.POINTER(C.POINTER(I)))]
 
 
+class WindowAttributes(C.Structure):
+    _fields_ = [("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I),
+                ("depth", I), ("visual", P), ("root", UL), ("c_class", I), ("bit_gravity", I),
+                ("win_gravity", I), ("backing_store", I), ("backing_planes", UL),
+                ("backing_pixel", UL), ("save_under", I), ("colormap", UL),
+                ("map_installed", I), ("map_state", I), ("all_event_masks", C.c_long),
+                ("your_event_mask", C.c_long), ("do_not_propagate_mask", C.c_long),
+                ("override_redirect", I), ("screen", P)]
+
+
 class Monitor(C.Structure):
     _fields_ = [("name", UL), ("primary", I), ("automatic", I), ("noutput", I),
                 ("x", I), ("y", I), ("width", I), ("height", I),
@@ -325,6 +365,14 @@ for lib, name, res, args in [
     (XF, "XFixesHideCursor", None, [P, UL]), (XF, "XFixesShowCursor", None, [P, UL]),
     (XT, "XTestFakeMotionEvent", I, [P, I, I, I, UL]),
     (XT, "XTestFakeButtonEvent", I, [P, C.c_uint, I, UL]),
+    (XT, "XTestFakeKeyEvent", I, [P, C.c_uint, I, UL]),
+    (X, "XStringToKeysym", UL, [C.c_char_p]), (X, "XKeysymToKeycode", C.c_ubyte, [P, UL]),
+    (X, "XkbKeycodeToKeysym", UL, [P, C.c_ubyte, I, I]),
+    (X, "XInternAtom", UL, [P, C.c_char_p, I]), (X, "XFree", I, [P]),
+    (X, "XGetWindowProperty", I, [P, UL, UL, C.c_long, C.c_long, I, UL, C.POINTER(UL),
+                                  C.POINTER(I), C.POINTER(UL), C.POINTER(UL), C.POINTER(P)]),
+    (X, "XGetWindowAttributes", I, [P, UL, C.POINTER(WindowAttributes)]),
+    (X, "XTranslateCoordinates", I, [P, UL, UL, I, I, C.POINTER(I), C.POINTER(I), C.POINTER(UL)]),
     (XR, "XRRGetMonitors", C.POINTER(Monitor), [P, UL, I, C.POINTER(I)]),
     (XR, "XRRFreeMonitors", None, [C.POINTER(Monitor)]),
 ]:
@@ -450,6 +498,55 @@ class Screen:
         XT.XTestFakeButtonEvent(self.dpy, 3, 0, 0)
         X.XFlush(self.dpy)
 
+    # -- the touch keyboard (Onboard's window) and typing
+    def prop(self, win, name, kind=None):
+        t, f, n, after, data = UL(), I(), UL(), UL(), P()
+        a = X.XInternAtom(self.dpy, name.encode(), 0)
+        if X.XGetWindowProperty(self.dpy, win, a, 0, 4096, 0, 0, C.byref(t), C.byref(f),
+                                C.byref(n), C.byref(after), C.byref(data)) or not data.value:
+            return None
+        try:
+            if f.value == 32:
+                return list(C.cast(data, C.POINTER(UL))[:n.value])
+            return C.string_at(data, n.value)
+        finally:
+            X.XFree(data)
+
+    def keyboard_window(self):
+        """Onboard's keyboard window (not its small floating button), or None."""
+        for w in self.prop(self.root, "_NET_CLIENT_LIST") or []:
+            cls = self.prop(w, "WM_CLASS") or b""
+            if cls.split(b"\0")[:2] == [b"onboard", b"Onboard"] and (self.geometry(w) or (0, 0, 0, 0))[2] > 200:
+                return w
+        return None
+
+    def geometry(self, win):
+        """(x, y, w, h) on the screen while shown, else None."""
+        a = WindowAttributes()
+        if not X.XGetWindowAttributes(self.dpy, win, C.byref(a)):
+            return None
+        w, h, viewable = a.width, a.height, a.map_state
+        x, y, child = I(), I(), UL()
+        X.XTranslateCoordinates(self.dpy, win, self.root, 0, 0, C.byref(x), C.byref(y), C.byref(child))
+        return (x.value, y.value, w, h) if viewable == 2 else None
+
+    def type_text(self, text):
+        for ch in text:
+            name = {" ": "space", "'": "apostrophe", "\b": "BackSpace"}.get(ch, ch)
+            sym = X.XStringToKeysym(name.encode())
+            code = X.XKeysymToKeycode(self.dpy, sym) if sym else 0
+            if not code:
+                continue
+            shift = X.XkbKeycodeToKeysym(self.dpy, code, 0, 0) != sym
+            sh = X.XKeysymToKeycode(self.dpy, X.XStringToKeysym(b"Shift_L"))
+            if shift:
+                XT.XTestFakeKeyEvent(self.dpy, sh, 1, 0)
+            XT.XTestFakeKeyEvent(self.dpy, code, 1, 0)
+            XT.XTestFakeKeyEvent(self.dpy, code, 0, 0)
+            if shift:
+                XT.XTestFakeKeyEvent(self.dpy, sh, 0, 0)
+        X.XFlush(self.dpy)
+
     def cursor(self, show):
         if show == self.hidden:
             (XF.XFixesShowCursor if show else XF.XFixesHideCursor)(self.dpy, self.root)
@@ -473,6 +570,199 @@ def tell_gestures(word):
         os.close(fd)
 
 
+class SwipeTyping:
+    """Swipe typing on Onboard's keyboard: where its letters are (swipe.KeyMap, learnt
+    from the keyboard on the screen while nothing touches it), the trail under the
+    finger, typing the word (with a space before it when the last thing was also a
+    swiped word, as on phones), and a bar of other likely words to swap it for."""
+
+    def __init__(self, scr, swipe, Gtk, Gdk, GLib, cairo):
+        import threading
+        from PIL import Image
+        self.scr, self.swipe, self.Gtk, self.Gdk, self.GLib = scr, swipe, Gtk, Gdk, GLib
+        self.Image, self.threading = Image, threading
+        self.km, self.dec = swipe.KeyMap(), None
+        self.win, self.searched, self.busy = None, 0.0, False
+        self.geom, self.stable, self.tried = None, 0, 0.0
+        self.path, self.origin, self.last, self.prev = [], (0, 0), None, None
+        self.typed, self.bar_timer = "", None
+
+        self.trail = Gtk.Window(type=Gtk.WindowType.POPUP)
+        self.trail.set_app_paintable(True)
+        visual = self.trail.get_screen().get_rgba_visual()
+        if visual:
+            self.trail.set_visual(visual)
+        self.trail.realize()
+        self.trail.input_shape_combine_region(cairo.Region())    # touches go through it
+        self.trail.connect("draw", self.draw_trail)
+        self.cairo = cairo
+
+        self.bar = Gtk.Window(type=Gtk.WindowType.POPUP)
+        if visual:
+            self.bar.set_visual(visual)
+        self.bar.set_app_paintable(True)
+        self.box = Gtk.Box(spacing=6)
+        self.box.set_border_width(6)
+        self.bar.add(self.box)
+        css = Gtk.CssProvider()
+        css.load_from_data(b"""
+            .swipe-bar { background: rgba(30, 32, 38, 0.94); border-radius: 12px; }
+            .swipe-bar button { background: rgba(255, 255, 255, 0.10); color: #f2f2f2;
+                border: none; border-radius: 8px; padding: 6px 18px; font-size: 15px;
+                box-shadow: none; text-shadow: none; }
+            .swipe-bar button:hover, .swipe-bar button:active { background: rgba(10, 132, 255, 0.85); }""")
+        self.bar.get_style_context().add_provider(css, 800)
+        self.bar.get_style_context().add_class("swipe-bar")
+        self.css = css
+
+    # -- where the keyboard and its letters are
+    def gray(self, x, y, w, h):
+        pb = self.Gdk.pixbuf_get_from_window(self.Gdk.get_default_root_window(), x, y, w, h)
+        if pb is None:
+            return None
+        mode = "RGBA" if pb.get_has_alpha() else "RGB"
+        return self.Image.frombuffer(mode, (w, h), pb.get_pixels(), "raw", mode,
+                                     pb.get_rowstride(), 1).convert("L").tobytes()
+
+    def keyboard(self):
+        """(x, y, w, h) of the keyboard while it is shown, else None."""
+        g = self.scr.geometry(self.win) if self.win else None
+        if g is None:
+            now = time.monotonic()
+            if now - self.searched < 2.0:
+                return None
+            self.searched = now
+            self.win = self.scr.keyboard_window()
+            g = self.scr.geometry(self.win) if self.win else None
+        return g
+
+    def idle(self):
+        """Every quarter second with no finger down: keep the key map up to date."""
+        g = self.keyboard()
+        self.stable = self.stable + 1 if g and g == self.geom else 0
+        self.geom = g
+        if not g or self.stable < 2 or self.busy:      # hidden, or still sliding in
+            return
+        x, y, w, h = g
+        if self.km.need_probe(w, h):
+            self.busy = True
+
+            def probe():
+                result = self.km.run_probe(w, h)
+                self.GLib.idle_add(lambda: (self.km.set_probe(*result), setattr(self, "busy", False)) and False)
+            self.threading.Thread(target=probe, daemon=True).start()
+            return
+        if self.dec is None:
+            self.dec = self.swipe.Decoder()
+        now = time.monotonic()
+        if (not self.km.ready() or not self.letters_shown(g)) and now - self.tried > 3.0:
+            self.tried = now
+            gray = self.gray(x, y, w, h)
+            if gray and self.km.calibrate(gray, w, h):
+                log("swipe typing: keys found (%d letters)" % len(self.km.letters))
+
+    def letters_shown(self, g):
+        x, y, w, h = g
+        lines = [self.gray(x, y + m, w, 1) for m in self.km.mids]
+        return None not in lines and self.km.showing_letters(lines)
+
+    def at(self, x, y):
+        """Whether a touch at x, y starts on the keyboard: "letter", "key" or None."""
+        g = self.keyboard()
+        if not g:
+            return None
+        kx, ky, w, h = g
+        if not (kx <= x < kx + w and ky <= y < ky + h):
+            return None
+        self.prev, self.last = self.last, "tap"
+        self.hide_bar()
+        if self.dec is None or not self.km.ready() or self.km.size != (w, h) or not self.letters_shown(g):
+            return "key"
+        self.origin = (kx, ky)
+        return "letter" if self.km.letter_at(x - kx, y - ky) else "key"
+
+    # -- a swipe
+    def start(self, x, y):
+        g = self.geom or self.keyboard()
+        self.path = [(x - self.origin[0], y - self.origin[1])]
+        if g:
+            self.trail.resize(g[2], g[3])
+            self.trail.move(g[0], g[1])
+        self.trail.show()
+
+    def point(self, x, y):
+        self.path.append((x - self.origin[0], y - self.origin[1]))
+        self.trail.queue_draw()
+
+    def draw_trail(self, _w, cr):
+        cr.set_operator(self.cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        if len(self.path) > 1:
+            cr.set_operator(self.cairo.OPERATOR_OVER)
+            cr.set_line_cap(self.cairo.LINE_CAP_ROUND)
+            cr.set_line_join(self.cairo.LINE_JOIN_ROUND)
+            cr.move_to(*self.path[0])
+            for p in self.path[1:]:
+                cr.line_to(*p)
+            cr.set_source_rgba(0.04, 0.52, 1.0, 0.75)        # macOS accent blue
+            cr.set_line_width(9)
+            cr.stroke()
+        return True
+
+    def end(self):
+        self.GLib.timeout_add(120, lambda: self.trail.hide() or False)
+        words = self.dec.decode(self.path, self.km) if self.dec else []
+        log("swipe typing: %d points -> %s" % (len(self.path), " / ".join(words) or "nothing"))
+        if not words:
+            self.last = self.prev
+            return
+        word = self.fix(words[0])
+        self.scr.type_text((" " if self.prev == "swipe" else "") + word)
+        self.typed, self.last = word, "swipe"
+        self.show_bar([self.fix(w) for w in words[1:4]])
+
+    @staticmethod
+    def fix(word):
+        return {"i": "I", "im": "I'm", "ive": "I've", "ill": "I'll", "id": "I'd"}.get(word, word)
+
+    # -- other words to swap the last one for
+    def show_bar(self, words):
+        self.hide_bar()
+        if not words or not self.geom:
+            return
+        for w in words:
+            b = self.Gtk.Button(label=w)
+            b.connect("clicked", self.swap, w)
+            self.box.pack_start(b, False, False, 0)
+            b.get_style_context().add_provider(self.css, 800)
+        self.box.show_all()
+        bw, bh = self.bar.get_preferred_size()[1].width, self.bar.get_preferred_size()[1].height
+        x, y, w, h = self.geom
+        self.bar.move(x + (w - bw) // 2, y - bh - 8)
+        self.bar.show_all()
+        def expire():
+            self.bar_timer = None
+            self.hide_bar()
+            return False
+        self.bar_timer = self.GLib.timeout_add_seconds(6, expire)
+
+    def hide_bar(self):
+        if self.bar_timer:
+            self.GLib.source_remove(self.bar_timer)
+            self.bar_timer = None
+        for c in self.box.get_children():
+            self.box.remove(c)
+        self.bar.hide()
+        self.bar.resize(1, 1)
+
+    def swap(self, _button, word):
+        if self.last == "swipe" and self.typed:
+            self.scr.type_text("\b" * len(self.typed) + word)
+            self.typed = word
+        self.hide_bar()
+
+
 def main():
     lock = open(os.path.join(RUNTIME, "touch-gestures.lock"), "w")
     try:
@@ -489,17 +779,34 @@ def main():
 
     # The on-screen keyboard comes up by itself only in tablet posture, and only while
     # the touchscreen is the thing in use (a mouse click in a text box never brings it).
-    keyboard = None
-    source = Gio.SettingsSchemaSource.get_default()
-    if source and source.lookup("org.onboard.auto-show", True):
-        keyboard = Gio.Settings.new("org.onboard.auto-show")
+    # Onboard's auto-show stays on; it asks KEYBOARD_MODE first. (Switching auto-show
+    # off instead made Onboard pop the keyboard up: it shows itself when auto-show ends.)
     posture = Posture()
     touching = [False]
+    mode = [None]
+    button = None
+    source = Gio.SettingsSchemaSource.get_default()
+    if source and source.lookup("org.onboard.icon-palette", True):
+        button = Gio.Settings.new("org.onboard.icon-palette")
+
+    def keyboard_button(on):
+        """Onboard's floating keyboard button, shown only in tablet posture, like the
+        touch keyboard button Windows puts on the taskbar in tablet mode."""
+        if button is not None and button.get_boolean("in-use") != on:
+            button.set_boolean("in-use", on)
+            log("keyboard button: %s" % ("shown" if on else "hidden"))
 
     def auto_keyboard():
-        on = touching[0] and posture.tablet
-        if keyboard is not None and keyboard.get_boolean("enabled") != on:
-            keyboard.set_boolean("enabled", on)
+        want = "tablet" if touching[0] and posture.tablet else "laptop"
+        if want != mode[0]:
+            try:
+                with open(KEYBOARD_MODE + ".tmp", "w") as f:
+                    f.write(want + "\n")
+                os.replace(KEYBOARD_MODE + ".tmp", KEYBOARD_MODE)
+                mode[0] = want
+                log("keyboard: %s" % ("comes up for text boxes" if want == "tablet" else "stays down"))
+            except OSError as e:
+                log("keyboard mode: %s" % e)
 
     def touch_mode(on):
         scr.cursor(not on)
@@ -512,8 +819,11 @@ def main():
             "Hide", None, None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None, None, None)
 
     def check_posture():
+        if typing and not rec.touches:
+            typing.idle()                    # learns where the keys are while nothing is touched
         if posture.poll(time.monotonic()):
             auto_keyboard()
+            keyboard_button(posture.tablet)
             if not posture.tablet:           # unfolded: put the keyboard away, like Windows
                 hide_keyboard()
         return True
@@ -550,7 +860,28 @@ def main():
         return True
     ring.connect("draw", draw)
 
+    # swipe typing on the touch keyboard
+    sys.path.insert(0, os.path.expanduser("~/.local/share/touch-gestures"))
+    try:
+        import swipe
+    except ImportError as e:
+        swipe = None
+        log("swipe typing off: %s" % e)
+    typing = SwipeTyping(scr, swipe, Gtk, Gdk, GLib, cairo) if swipe else None
+
     class Out:
+        def keyboard(self, x, y):
+            return typing.at(x, y) if typing else None
+
+        def type_start(self, x, y):
+            typing.start(x, y)
+
+        def type_point(self, x, y):
+            typing.point(x, y)
+
+        def type_end(self):
+            typing.end()
+
         def own(self, ids):
             scr.allow(ids, ACCEPT)
 
@@ -631,6 +962,7 @@ def main():
 
     def bye(*_):
         touch_mode(False)
+        keyboard_button(False)
         Gtk.main_quit()
         return False
 
@@ -643,8 +975,8 @@ def main():
     for sig in (2, 15, 1):                   # SIGINT, SIGTERM, SIGHUP
         signal_add(GLib.PRIORITY_HIGH, sig, bye)
     touch_mode(False)
-    if posture.dev:
-        GLib.timeout_add(250, check_posture)
+    keyboard_button(False)                   # until the posture is known
+    GLib.timeout_add(250, check_posture)
     GLib.io_add_watch(scr.fd(), GLib.PRIORITY_HIGH, GLib.IOCondition.IN, on_x)
     on_x()
     log("watching the touchscreen")

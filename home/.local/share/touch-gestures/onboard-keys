@@ -1,0 +1,85 @@
+#!/usr/bin/python3 -I
+"""Prints where Onboard puts its keys in a keyboard window of the given size, as JSON
+lines [id, label, x, y, w, h], using Onboard's own layout code (letter layer only).
+Used by swipe.py, which checks the result against the keyboard on the screen.
+
+  onboard-keys WIDTH HEIGHT
+"""
+import json
+import sys
+
+ARGS = sys.argv[1:]
+sys.argv = ["onboard"]          # Onboard's config reads the command line
+
+
+def main():
+    w, h = float(ARGS[0]), float(ARGS[1])
+    import logging
+    logging.disable(logging.CRITICAL)
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from Onboard.Config import Config
+    config = Config()
+    config.init()
+    from Onboard import osk
+    from Onboard.Appearance import ColorScheme
+    from Onboard.LayoutLoaderSVG import LayoutLoaderSVG
+    from Onboard.WordSuggestions import WordListPanel
+    from Onboard.utils import Rect
+
+    cs = config.theme_settings.color_scheme_filename
+    layout = LayoutLoaderSVG().load(osk.Virtkey(), config.get_layout_filename(),
+                                    ColorScheme.load(cs) if cs else None)
+
+    class Stub:                 # palettes want a live keyboard to redraw; there is none
+        layout = None
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+    for item in layout.iter_items():
+        try:
+            if getattr(item, "keyboard", 1) is None:
+                item.keyboard = Stub()
+        except Exception:
+            pass
+
+    ws = config.are_word_suggestions_enabled()
+    for item in layout.iter_items():
+        if isinstance(item, WordListPanel) or getattr(item, "id", None) == "inputline":
+            item.visible = ws
+    for item in layout.iter_global_items():
+        if item.group == "wordlist":
+            item.visible = ws
+        elif item.group == "nowordlist":
+            item.visible = not ws
+    layers = layout.get_layer_ids()
+    layout.set_visible_layers([None, layers[0]] if layers else [None])
+
+    layout.update_log_rects()
+    rect = Rect(0, 0, w, h)
+    try:
+        rect = rect.resize_to_aspect_range(layout.context.log_rect,
+                                           tuple(config.window.docking_aspect_change_range))
+    except Exception:
+        pass
+    layout.do_fit_inside_canvas(rect)
+
+    for k in layout.iter_keys():
+        try:
+            if not k.is_key() or not k.visible:
+                continue
+            p, shown = k.parent, True
+            while p is not None:
+                shown = shown and p.visible
+                p = p.parent
+            if not shown or getattr(k, "layer_id", None) not in (None, layers[0] if layers else None):
+                continue
+            r = k.get_canvas_rect()
+            label = k.labels.get(0, "") if isinstance(k.labels, dict) else ""
+            print(json.dumps([k.id, label, round(r.x, 1), round(r.y, 1), round(r.w, 1), round(r.h, 1)]))
+        except Exception:
+            pass
+
+
+main()

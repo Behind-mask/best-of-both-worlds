@@ -225,8 +225,10 @@ gsettings set $i icon-theme WhiteSur-dark
 gsettings set org.blueman.general plugin-list "['!StatusNotifierItem', '!StatusIcon', '!ConnectionNotifier']"
 # Touch keyboard (Onboard): starts hidden, docked at the bottom like the Windows one, and
 # comes up by itself only when the laptop is folded into a tablet or tent and a text box
-# is tapped on the touchscreen (touch-gestures switches auto-show on then). Typing on a
-# real keyboard hides it for a minute. Text boxes are found through accessibility.
+# is tapped on the touchscreen: auto-show stays on, and Onboard first reads the mode file
+# that touch-gestures keeps ("tablet" only then). Typing on a real keyboard hides it for
+# a minute. Text boxes are found through accessibility; touch-text-boxes turns that on
+# in the launchers of Chromium-based apps (Brave, VS Code...), which have it off.
 gsettings set org.gnome.desktop.interface toolkit-accessibility true
 o=org.onboard
 gsettings set $o start-minimized true
@@ -235,7 +237,19 @@ gsettings set $o system-theme-tracking-enabled false
 gsettings set $o theme /usr/share/onboard/themes/Nightshade.theme
 gsettings set $o.window docking-enabled true
 gsettings set $o.window docking-aspect-change-range '[0.0, 3.0]'   # keys fill the width
-gsettings set $o.auto-show enabled false
+mkdir -p "$HOME/.cache" && printf 'laptop\n' >"$HOME/.cache/touch-keyboard-mode"
+gsettings set $o.auto-show tablet-mode-detection-enabled true
+gsettings set $o.auto-show tablet-mode-state-file "$HOME/.cache/touch-keyboard-mode"
+gsettings set $o.auto-show tablet-mode-state-file-pattern 'tablet'
+gsettings set $o.auto-show enabled true
+"$HOME/.local/bin/touch-text-boxes" >/dev/null 2>&1
+# Its floating keyboard button (shown by touch-gestures only in tablet posture): bottom right.
+w=$(xrandr --current 2>/dev/null | sed -n 's/.* connected \(primary \)\{0,1\}\([0-9]*\)x\([0-9]*\)+.*/\2 \3/p' | head -1)
+set -- ${w:-1920 1080}
+[ "$1" -ge "$2" ] || set -- "$2" "$1"          # long side first, whichever way it is turned
+gsettings set $o.icon-palette in-use false
+gsettings set $o.icon-palette.landscape x $(( $1 - 88 )); gsettings set $o.icon-palette.landscape y $(( $2 - 160 ))
+gsettings set $o.icon-palette.portrait x $(( $2 - 88 )); gsettings set $o.icon-palette.portrait y $(( $1 - 160 ))
 gsettings set $o.auto-show hide-on-key-press true
 gsettings set $o.auto-show hide-on-key-press-pause 60.0
 # Terminal looks like the Mac's: Menlo-like font, solid Terminal.app colors, no banner, and
@@ -311,6 +325,12 @@ main() {
              "org.onboard theme" "org.onboard.window docking-enabled" \
              "org.onboard.window docking-aspect-change-range" "org.onboard.auto-show enabled" \
              "org.onboard.auto-show hide-on-key-press" "org.onboard.auto-show hide-on-key-press-pause" \
+             "org.onboard.auto-show tablet-mode-detection-enabled" \
+             "org.onboard.auto-show tablet-mode-state-file" \
+             "org.onboard.auto-show tablet-mode-state-file-pattern" \
+             "org.onboard.icon-palette in-use" "org.onboard.icon-palette.landscape x" \
+             "org.onboard.icon-palette.landscape y" "org.onboard.icon-palette.portrait x" \
+             "org.onboard.icon-palette.portrait y" \
              "org.linuxliteos.LiteTerminal font" "org.linuxliteos.LiteTerminal use-system-font" \
              "org.linuxliteos.LiteTerminal background" "org.linuxliteos.LiteTerminal foreground" \
              "org.linuxliteos.LiteTerminal opacity" "org.linuxliteos.LiteTerminal show-logo" \

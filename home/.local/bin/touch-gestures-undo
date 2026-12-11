@@ -7,5 +7,8 @@ pkill -u "$(id -u)" -f '/\.local/bin/touch-gestures$'    # shows the pointer aga
 pkill -u "$(id -u)" -f '/\.local/bin/auto-rotate$'
 pkill -u "$(id -u)" -x onboard
 gsettings set org.onboard.auto-show enabled false 2>/dev/null
+gsettings set org.onboard.icon-palette in-use false 2>/dev/null
+printf 'laptop\n' >"$HOME/.cache/touch-keyboard-mode"
+"$HOME/.local/bin/touch-text-boxes" --undo   # Chromium apps: accessibility back off
 echo "Touchscreen extras are off. The screen stays turned the way it is now; to set it straight:"
 echo "  xrandr --output eDP-1 --rotate normal"
