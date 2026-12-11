@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Screen rotation
+Comment=Turns the laptop screen with the device (tablet and tent mode)
+Exec=@HOME@/.local/bin/auto-rotate
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

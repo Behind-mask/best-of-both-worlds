@@ -5,7 +5,7 @@
 #   control-center --bt     open straight to the Bluetooth list
 # "Edit Controls" at the bottom lets you show/hide, move and resize each control.
 # The layout is saved in ~/.config/control-center/layout.json
-import os, sys, re, json, hashlib, subprocess, threading, urllib.parse, urllib.request
+import os, sys, re, glob, json, hashlib, subprocess, threading, urllib.parse, urllib.request
 import cairo, gi
 gi.require_version('Gtk', '3.0'); gi.require_version('Gdk', '3.0'); gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkPixbuf, GLib, Gio, PangoCairo
@@ -28,17 +28,35 @@ CONTROLS = {                                    # id: (name, allowed sizes in gr
     'dark': ('Dark Mode', TILE_SIZES),
     'sound': ('Sound / Silent', TILE_SIZES),
     'shot': ('Screenshot', TILE_SIZES),
+    'rotate': ('Rotation Lock', TILE_SIZES),
+    'keyboard': ('Touch Keyboard', TILE_SIZES),
     'display': ('Display slider', SLIDER_SIZES),
     'volume': ('Volume slider', SLIDER_SIZES),
 }
 DEFAULT_LAYOUT = [('wifi', 2, 1), ('media', 2, 2), ('bt', 2, 1), ('focus', 2, 1), ('dark', 2, 1),
-                  ('sound', 2, 1), ('shot', 2, 1), ('display', 4, 1), ('volume', 4, 1)]
+                  ('sound', 2, 1), ('shot', 2, 1), ('display', 4, 1), ('volume', 4, 1),
+                  ('rotate', 2, 1), ('keyboard', 2, 1)]
+ROTATE = os.path.expanduser('~/.local/bin/auto-rotate')
+
+
+def tablet_parts():
+    """Rotation Lock only makes sense with an accelerometer (a 2-in-1), the keyboard
+    only with a touchscreen: elsewhere those tiles start hidden."""
+    accel = any('accel' in open(n).read() for n in glob.glob('/sys/bus/iio/devices/*/name'))
+    touch = False
+    try:
+        with open('/proc/bus/input/devices') as f:
+            touch = 'touchscreen' in f.read().lower()
+    except OSError:
+        pass
+    return {'rotate': accel, 'keyboard': touch}
 
 
 # ---------------- layout (saved order + size of each control) ----------------
 
 def default_layout():
-    return [dict(id=i, w=w, h=h, hidden=False) for i, w, h in DEFAULT_LAYOUT]
+    have = tablet_parts()
+    return [dict(id=i, w=w, h=h, hidden=not have.get(i, True)) for i, w, h in DEFAULT_LAYOUT]
 
 
 def load_layout():
@@ -775,6 +793,15 @@ class ControlCenter(Gtk.Window):
             t, _b, sub = self.tile(w, h, 'camera-photo-symbolic', 'Capture' if w == 1 else 'Screenshot',
                                    self.screenshot, self.screenshot)
             sub.set_text('Take a picture')
+        elif cid == 'rotate':
+            t, self.rotate_btn, self.rotate_sub = self.tile(
+                w, h, 'rotation-locked-symbolic', 'Rotation',
+                self.toggle_rotation, self.toggle_rotation)
+            t.set_tooltip_text('Keep the screen the way it is now, however the laptop is held')
+        elif cid == 'keyboard':
+            t, _b, sub = self.tile(w, h, 'input-keyboard-symbolic', 'Keyboard',
+                                   self.touch_keyboard, self.touch_keyboard)
+            sub.set_text('On-screen')
         elif cid == 'media':
             t = self.build_media(w, h)
         else:
@@ -1336,6 +1363,10 @@ class ControlCenter(Gtk.Window):
         if 'dark' in self.last:
             dk = self.last['dark']
             self.set_on(self.dark_btn, dk); self.dark_sub.set_text('On' if dk else 'Off')
+        if hasattr(self, 'rotate_btn'):
+            lk = os.path.exists(os.path.join(os.environ.get('XDG_CONFIG_HOME') or
+                                             os.path.expanduser('~/.config'), 'bobw', 'rotation-locked'))
+            self.set_on(self.rotate_btn, lk); self.rotate_sub.set_text('Locked' if lk else 'Auto')
         if 'dnd' in self.last:
             dnd = self.last['dnd']
             self.set_on(self.dnd_btn, dnd)
@@ -1394,6 +1425,22 @@ class ControlCenter(Gtk.Window):
         new = 'false' if dnd_state() else 'true'
         run(['xfconf-query', '-c', 'xfce4-notifyd', '-p', '/do-not-disturb', '-n', '-t', 'bool', '-s', new])
         self.refresh_main(light=True)
+
+    def toggle_rotation(self):
+        run([ROTATE, '--toggle-lock'])
+        self.apply_state()
+
+    def touch_keyboard(self):
+        """Shows the on-screen keyboard (Onboard), starting it first if needed."""
+        self.close()
+        def show():
+            r = subprocess.run(['dbus-send', '--session', '--type=method_call', '--dest=org.onboard.Onboard',
+                                '/org/onboard/Onboard/Keyboard', 'org.onboard.Onboard.Keyboard.Show'],
+                               capture_output=True, timeout=5)
+            if r.returncode:
+                subprocess.Popen(['onboard'], start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        bg(show)
 
     def screenshot(self):
         self.close()

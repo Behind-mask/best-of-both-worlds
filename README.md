@@ -2,7 +2,7 @@
 
 A macOS look with the good bits of Windows, for Linux Lite 8.2 (Xfce 4.20, X11).
 Top bar with global menu, glassy dock with live previews, Control Center, notification banners,
-touchpad gestures, window snapping, an app store (GNOME Software with Flathub), "Uninstall…" in the menu, Task View, light/dark mode, and a macOS-style login screen,
+touchpad and touchscreen gestures, screen rotation for 2-in-1s, a touch keyboard, window snapping, an app store (GNOME Software with Flathub), "Uninstall…" in the menu, Task View, light/dark mode, and a macOS-style login screen,
 lock screen and shut down dialogs.
 
 ## Install (one command)
@@ -37,7 +37,7 @@ All scripts are in `home/.local/bin/`.
 
 | Item | What it does |
 | --- | --- |
-| `control-center`, `cc-open` | Control Center: Wi-Fi, Bluetooth, music, Focus (do not disturb), Dark Mode, screenshot, brightness, volume. Tiles can be rearranged. It runs inside `cc-tray`, so it opens at once; `cc-open` (the top-bar button) passes the click to it. |
+| `control-center`, `cc-open` | Control Center: Wi-Fi, Bluetooth, music, Focus (do not disturb), Dark Mode, screenshot, Rotation Lock, touch keyboard, brightness, volume. Tiles can be rearranged. It runs inside `cc-tray`, so it opens at once; `cc-open` (the top-bar button) passes the click to it. |
 | `cc-tray` | Wi-Fi and Bluetooth icons in the top bar that open Control Center. To save memory this one process also hosts Control Center, the volume popup and the Bluetooth icon blocker. |
 | `theme-toggle` | Switches light and dark. |
 | `mac-notify` | macOS-style notification banners, including battery, charger, Wi-Fi and Bluetooth messages. |
@@ -47,9 +47,12 @@ All scripts are in `home/.local/bin/`.
 | `immersive-toggle` | Super+Ctrl+F hides a browser's toolbar, macOS full-screen style. |
 | `fullscreen-edges` | Top bar and dock work over full-screen apps too (any app: videos, F11, Teams): rest the pointer on the top or bottom edge and they slide in, move back into the app and it has the keyboard again. Leaves games and open menus alone. |
 | `teams-fix` | Runs at login. Teams (the teams-for-linux Flatpak) opens maximized instead of stuck in full screen, where it covers the top bar and dock, and without its small screen-share preview window, which turns into an endless mirror when made full screen. |
-| `mac-gestures`, `win-key` | Three and four finger touchpad gestures, Task View, Alt+Tab and Windows-key snapping. Screens are in `home/.local/share/mac-gestures/`. |
+| `mac-gestures`, `win-key` | Three and four finger touchpad gestures (and, through `touch-gestures`, touchscreen ones), Task View, Alt+Tab and Windows-key snapping. Screens are in `home/.local/share/mac-gestures/`. |
 | `volume-hud`, `volume-key` | Volume popup for the volume keys (the keys run the tiny `volume-key`, which passes the press to the popup running inside `cc-tray`). |
 | `dock-preview-center` | Centres dock window previews over their icon. |
+| `touch-gestures` | Makes the touchscreen work like a Windows 11 touch laptop. Press and hold to right-click (a ring fills under the finger first). Swipe in from the left edge for Task View, from the right edge for Control Center, from the top or bottom edge to bring in the top bar or the dock. Three and four fingers do the same as on the touchpad: up for Task View, down for the desktop, sideways to switch apps (three) or desktops (four). The pointer hides while you touch and comes back when the mouse or touchpad moves. Taps, drags, scrolling, pinching and two-finger gestures still go straight to the app. |
+| `auto-rotate` | On a 2-in-1 (folded into a tablet or tent), the screen turns with the device, as on Windows. Rotation Lock in Control Center keeps it as it is. Only turns while the laptop screen is the only screen on. |
+| Touch keyboard | Onboard, docked at the bottom like the Windows touch keyboard. It starts hidden and comes up when a text box is tapped on the touchscreen (not when it is clicked with the mouse); typing on the real keyboard hides it for 10 minutes. The Keyboard tile in Control Center brings it up any time. |
 | `touch-to-laptop` | Keeps the touchscreen on the laptop's own screen when a monitor is attached. With the lid closed it switches off the touchscreen (no phantom touches) and, with a monitor attached, the laptop screen. When mirrored, it hides the duplicate top bar and dock. With the laptop screen off it moves the laptop's top bar and dock to the monitor (only that top bar has the Wi-Fi, Bluetooth and clipboard icons) and moves them back when the lid opens. When a screen goes off or comes back it restarts the panel once, so the top bar keeps sliding in, and starts it again if it doesn't come back by itself. |
 | `dock-recents` | Supplies "recent items" for the dock's right-click menu. |
 | `lite-updates`, `lite-update-tray-autohide` | Gives the updates window the right dock icon; shows the update icon only when there are updates. |

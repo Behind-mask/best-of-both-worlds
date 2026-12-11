@@ -1,0 +1,11 @@
+#!/bin/sh
+# Turns the touchscreen extras off again: gestures, auto-rotate and the touch keyboard.
+# Touch itself keeps working as a plain pointer.
+a="$HOME/.config/autostart"
+rm -f "$a/touch-gestures.desktop" "$a/auto-rotate.desktop" "$a/onboard-autostart.desktop"
+pkill -u "$(id -u)" -f '/\.local/bin/touch-gestures$'    # shows the pointer again
+pkill -u "$(id -u)" -f '/\.local/bin/auto-rotate$'
+pkill -u "$(id -u)" -x onboard
+gsettings set org.onboard.auto-show enabled false 2>/dev/null
+echo "Touchscreen extras are off. The screen stays turned the way it is now; to set it straight:"
+echo "  xrandr --output eDP-1 --rotate normal"

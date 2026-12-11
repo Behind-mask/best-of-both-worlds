@@ -8,6 +8,7 @@ pointer, scrolling, taps and palm detection.
   3 fingers sideways  switch apps (keep sliding to move, lift to choose)
   4 fingers up/down   same as 3 fingers
   4 fingers sideways  switch desktops
+The same actions come from the touchscreen through touch-gestures.
 
   mac-gestures            run (autostarted at login)
   mac-gestures --watch    only print what the touchpad reports, do nothing
@@ -77,6 +78,18 @@ def switch_step(n):
 
 def switch_done():
     ui.choose()          # this pad often reports a normal lift as "cancelled"
+
+def touch(words):
+    """Gestures from the touchscreen (touch-gestures); runs on the screen thread."""
+    if words[0] == "step":
+        switch_step(int(words[1]))
+    elif words[0] == "done":
+        switch_done()
+    elif words[0] == "taskview":
+        if ui.mode() != "windows":
+            ui.show("windows")
+    else:
+        act(words[0], int(words[1]))
 
 def on_screen(func, *args):
     def run():
@@ -231,7 +244,7 @@ def main():
     from gi.repository import GLib, Gtk
     ui = overview.Overview()
     import snap                       # Windows-key + arrow window snapping
-    snap.Snapper(ui).listen()
+    snap.Snapper(ui).listen(touch)   # also passes on touchscreen gestures
     threading.Thread(target=wait_for_touchpad, daemon=True).start()
     Gtk.main()
 

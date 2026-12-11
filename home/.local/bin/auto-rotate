@@ -1,0 +1,120 @@
+#!/usr/bin/python3 -I
+"""Turns the laptop screen with the device, as Windows does on a 2-in-1: fold it into a
+tablet or tent and hold it any way up. Reads the accelerometer through iio-sensor-proxy.
+
+Rotation Lock (Control Center tile, or `auto-rotate --toggle-lock`) keeps the screen
+the way it is now. The screen only turns while the lid is open and the laptop screen is
+the only one on (with a monitor attached the screens would no longer line up).
+touch-to-laptop maps the touchscreen to the turned screen again by itself.
+
+  auto-rotate                 run (autostarted at login)
+  auto-rotate --toggle-lock   lock / unlock; prints "locked" or "unlocked"
+  auto-rotate --status        prints "locked" or "unlocked"
+"""
+import glob, os, re, subprocess, sys
+
+LOCK = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                    "bobw", "rotation-locked")
+TURN = {"normal": "normal", "bottom-up": "inverted", "left-up": "left", "right-up": "right"}
+BUILTIN = ("eDP", "LVDS", "DSI")
+LIDS = glob.glob("/proc/acpi/button/lid/*/state")
+
+
+def locked():
+    return os.path.exists(LOCK)
+
+
+def set_locked(on):
+    if on:
+        os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+        open(LOCK, "w").close()
+    elif locked():
+        os.remove(LOCK)
+
+
+def lid_closed():
+    for p in LIDS:
+        try:
+            with open(p) as f:
+                if "closed" in f.read():
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def rotate(orientation):
+    want = TURN.get(orientation)
+    if not want or locked() or lid_closed():
+        return
+    try:
+        out = subprocess.run(["xrandr", "--query"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    on = re.findall(r"^(\S+) connected(?: primary)? \d+x\d+\+-?\d+\+-?\d+ ?(left|right|inverted)?",
+                    out, re.M)
+    builtin = [(n, r or "normal") for n, r in on if n.startswith(BUILTIN)]
+    if len(on) != 1 or not builtin or builtin[0][1] == want:
+        return
+    subprocess.run(["xrandr", "--output", builtin[0][0], "--rotate", want], timeout=10)
+
+
+def main():
+    if "--toggle-lock" in sys.argv:
+        set_locked(not locked())
+    if "--toggle-lock" in sys.argv or "--status" in sys.argv:
+        print("locked" if locked() else "unlocked")
+        return
+    import gi
+    from gi.repository import Gio, GLib
+
+    state = {"sensor": None, "pending": None}
+
+    def orientation():
+        p = state["sensor"]
+        v = p and p.get_cached_property("AccelerometerOrientation")
+        return v.unpack() if v else None
+
+    def soon():                             # let the reading settle before turning
+        if state["pending"]:
+            GLib.source_remove(state["pending"])
+
+        def go():
+            state["pending"] = None
+            rotate(orientation())
+            return False
+        state["pending"] = GLib.timeout_add(350, go)
+
+    def appeared(conn, name, owner):
+        p = Gio.DBusProxy.new_sync(conn, Gio.DBusProxyFlags.NONE, None, name,
+                                   "/net/hadess/SensorProxy", "net.hadess.SensorProxy", None)
+        has = p.get_cached_property("HasAccelerometer")
+        if not (has and has.unpack()):
+            return
+        try:
+            p.call_sync("ClaimAccelerometer", None, Gio.DBusCallFlags.NONE, 3000, None)
+        except GLib.Error as e:
+            print("auto-rotate: %s" % e.message, file=sys.stderr)
+            return
+        p.connect("g-properties-changed", lambda *a: soon())
+        state["sensor"] = p
+        soon()
+
+    def vanished(*a):
+        state["sensor"] = None
+
+    Gio.bus_watch_name(Gio.BusType.SYSTEM, "net.hadess.SensorProxy",
+                       Gio.BusNameWatcherFlags.NONE, appeared, vanished)
+
+    # unlocking turns the screen to the way the device is held now
+    os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+    mon = Gio.File.new_for_path(LOCK).monitor_file(Gio.FileMonitorFlags.NONE, None)
+    mon.connect("changed", lambda *a: None if locked() else soon())
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

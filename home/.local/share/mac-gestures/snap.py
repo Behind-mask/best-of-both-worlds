@@ -235,7 +235,8 @@ class Snapper:
         self.assist = self.ui.view = Assist(self.ui, self, snapped, others, side)
         self.assist.open()
 
-    def listen(self):
+    def listen(self, touch=None):
+        """touch: handles "touch:..." words from touch-gestures (the touchscreen)."""
         if os.path.exists(PIPE):
             os.unlink(PIPE)
         os.mkfifo(PIPE, 0o600)
@@ -243,8 +244,14 @@ class Snapper:
         fd = os.open(PIPE, os.O_RDWR | os.O_NONBLOCK)
 
         def read(*_):
-            for word in os.read(fd, 256).decode(errors="ignore").split()[-3:]:
+            words = os.read(fd, 1024).decode(errors="ignore").split()
+            keys = [w for w in words if not w.startswith("touch:")][-3:]
+            for word in [w for w in words if w.startswith("touch:")] + keys:
                 try:
+                    if word.startswith("touch:"):
+                        if touch:
+                            touch(word.split(":")[1:])
+                        continue
                     if word in ("tab", "shift-tab"):
                         self.ui.alt_tab(1 if word == "tab" else -1)
                         continue

@@ -1,0 +1,573 @@
+#!/usr/bin/python3 -I
+"""Touchscreen gestures, as on a Windows 11 touch laptop (and an iPad).
+
+  press and hold        right-click (a ring fills under the finger first)
+  swipe in, left edge   Task View (all windows)
+  swipe in, right edge  Control Center
+  swipe in, top edge    show the top bar
+  swipe in, bottom edge show the dock
+  3 fingers up / down   Task View / show the desktop (same as the touchpad)
+  3 fingers sideways    switch apps (keep sliding to move, lift to choose)
+  4 fingers sideways    switch desktops
+  touching              hides the mouse pointer until the mouse or touchpad is used, and
+                        lets the on-screen keyboard come up when a text box is tapped
+
+Everything else (tap, drag, scroll, pinch, two fingers) goes to the app exactly as
+before. How: an X "touch grab" shows us each touch first. Within a moment (the finger
+moves, lifts, or a second finger comes) we either give it back to the app, which then
+gets all of it from the start, or keep it as a gesture, and then the app never sees it.
+No touch is held longer than the press-and-hold time.
+
+  touch-gestures          run (autostarted at login)
+  touch-gestures --log    also print each decision
+"""
+import ctypes as C, fcntl, math, os, subprocess, sys, time
+
+LOGGING = "--log" in sys.argv
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+LOG = os.path.expanduser("~/.cache/touch-gestures.log")
+FIFO = os.path.join(RUNTIME, "win-snap.fifo")          # read by mac-gestures
+BIN = os.path.expanduser("~/.local/bin")
+
+# distances in screen pixels (this screen: about 6.4 per mm)
+SLOP = 16            # a finger moving less than this is "still"
+SLOP_TWO = 24        # ...with two fingers down (they wobble while the third comes)
+HOLD = 0.6           # press and hold this long: right-click
+RING_AFTER = 0.18    # the ring starts filling after this
+TWO_WAIT = 0.22      # two fingers and no third this long: it's the app's (pinch, scroll)
+EDGE = 18            # a touch starting this close to the screen edge may be an edge swipe
+EDGE_SWIPE = 45      # ...once it has come this far in
+EDGE_TIME = 0.5      # ...within this time
+SIDE = 70            # 3/4 finger swipes: sideways travel before it counts
+UPDOWN = 90          # ...up or down
+STEP = 120           # ...further sideways travel per app in the switcher
+
+
+def log(msg):
+    line = time.strftime("%H:%M:%S ") + msg
+    if LOGGING:
+        print(line, flush=True)
+    try:
+        big = os.path.exists(LOG) and os.path.getsize(LOG) > 200_000
+        with open(LOG, "w" if big else "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------- deciding
+class Touch:
+    def __init__(self, x, y, now):
+        self.x0, self.y0, self.x, self.y, self.t0 = x, y, x, y, now
+        self.seen, self.decided = now, False
+
+    def moved(self):
+        return math.hypot(self.x - self.x0, self.y - self.y0)
+
+
+class Recognizer:
+    """Pure logic, no X: fed touches, it calls out.own(ids) / out.give(ids) to keep
+    or hand back touches, and out.swipe/step/done/edge/right_click/ring for actions."""
+
+    def __init__(self, out):
+        self.out = out
+        self.touches = {}
+        self.reset()
+
+    def reset(self):
+        self.mode = None         # None: deciding; pass, gesture, hold, edge: decided
+        self.fingers = 0         # most fingers down at once in this touch session
+        self.edge = self.screen = self.t2 = self.fired = None
+        self.mark = 0.0
+
+    # -- helpers
+    def decide(self, mode):
+        self.mode = mode
+        ids = [i for i, t in self.touches.items() if not t.decided]
+        for i in ids:
+            self.touches[i].decided = True
+        if ids:
+            (self.out.give if mode == "pass" else self.out.own)(ids)
+        self.out.ring(None)
+
+    def edge_of(self, x, y):
+        sx, sy, sw, sh = self.screen
+        if x - sx < EDGE:
+            return "left"
+        if sx + sw - 1 - x < EDGE:
+            return "right"
+        if y - sy < EDGE:
+            return "top"
+        if sy + sh - 1 - y < EDGE:
+            return "bottom"
+        return None
+
+    def inward(self, t):
+        """(distance moved away from the edge, distance moved along it)"""
+        dx, dy = t.x - t.x0, t.y - t.y0
+        return {"left": (dx, dy), "right": (-dx, dy),
+                "top": (dy, dx), "bottom": (-dy, dx)}[self.edge]
+
+    def mean_move(self):
+        ts = list(self.touches.values())
+        return (sum(t.x - t.x0 for t in ts) / len(ts), sum(t.y - t.y0 for t in ts) / len(ts))
+
+    # -- events
+    def begin(self, tid, x, y, now, screen):
+        for i, t in list(self.touches.items()):
+            if t.decided and now - t.seen > 20:     # its end never came: forget it
+                del self.touches[i]
+        if not self.touches:
+            self.reset()
+            self.screen = screen
+            self.edge = self.edge_of(x, y)
+        t = self.touches[tid] = Touch(x, y, now)
+        self.fingers = max(self.fingers, len(self.touches))
+        if self.mode == "pass":
+            t.decided = True
+            self.out.give([tid])
+        elif self.mode:
+            t.decided = True
+            self.out.own([tid])
+        elif len(self.touches) >= 3:
+            self.decide("gesture")
+        elif len(self.touches) == 2:
+            self.edge, self.t2 = None, now
+            self.out.ring(None)
+
+    def update(self, tid, x, y, now):
+        t = self.touches.get(tid)
+        if t is None:
+            return
+        t.x, t.y, t.seen = x, y, now
+        if self.mode is None:
+            n = len(self.touches)
+            if n == 1 and self.edge:
+                inward, along = self.inward(t)
+                if inward >= EDGE_SWIPE and inward > 1.2 * abs(along):
+                    self.decide("edge")
+                    self.out.edge(self.edge, t.x, t.y, self.screen)
+                elif t.moved() > SLOP and inward <= abs(along):
+                    self.decide("pass")      # along the edge: a scrollbar, a menu...
+            elif max(u.moved() for u in self.touches.values()) > (SLOP if n == 1 else SLOP_TWO):
+                self.decide("pass")
+        elif self.mode == "gesture":
+            self.track()
+
+    def track(self):
+        dx, dy = self.mean_move()
+        if not self.fired:
+            if abs(dx) >= SIDE and abs(dx) > 1.5 * abs(dy):
+                self.fired, self.mark = ("left" if dx < 0 else "right"), dx
+                self.out.swipe(self.fired, self.fingers)
+            elif abs(dy) >= UPDOWN and abs(dy) > abs(dx):
+                self.fired = "up" if dy < 0 else "down"
+                self.out.swipe(self.fired, self.fingers)
+        elif self.fired in ("left", "right") and self.fingers == 3:
+            while abs(dx - self.mark) >= STEP:
+                way = 1 if dx > self.mark else -1
+                self.mark += way * STEP
+                self.out.step(way)
+
+    def end(self, tid, now):
+        if tid not in self.touches:
+            return
+        if self.mode is None:
+            self.decide("pass")              # lifted before anything else: a tap
+        del self.touches[tid]
+        if not self.touches:
+            if self.mode == "gesture" and self.fired in ("left", "right") and self.fingers == 3:
+                self.out.done()
+            if self.mode != "pass" or LOGGING:
+                log("touch: %d finger(s) -> %s%s" % (
+                    self.fingers, self.mode, " " + self.fired if self.fired else
+                    " " + self.edge if self.mode == "edge" else ""))
+            self.reset()
+
+    def tick(self, now):
+        """Time-based decisions. Returns seconds until it wants to be called again."""
+        if self.mode is not None or not self.touches:
+            return None
+        if len(self.touches) == 1:
+            t = next(iter(self.touches.values()))
+            held = now - t.t0
+            if t.moved() <= SLOP:
+                if held >= HOLD:
+                    self.decide("hold")
+                    self.out.right_click(t.x, t.y)
+                    return None
+                if held >= RING_AFTER:
+                    self.out.ring((t.x, t.y, (held - RING_AFTER) / (HOLD - RING_AFTER)))
+                return 0.016
+            if held >= EDGE_TIME:            # started an edge swipe but never finished it
+                self.decide("pass")
+                return None
+            return 0.03
+        if now - self.t2 >= TWO_WAIT:
+            self.decide("pass")
+            return None
+        return max(0.005, self.t2 + TWO_WAIT - now)
+
+
+# ---------------------------------------------------------------- X
+X = C.CDLL("libX11.so.6")
+XI = C.CDLL("libXi.so.6")
+XF = C.CDLL("libXfixes.so.3")
+XT = C.CDLL("libXtst.so.6")
+XR = C.CDLL("libXrandr.so.2")
+P, I, UL = C.c_void_p, C.c_int, C.c_ulong
+
+
+class Cookie(C.Structure):
+    _fields_ = [("type", I), ("serial", UL), ("send_event", I), ("display", P),
+                ("extension", I), ("evtype", I), ("cookie", C.c_uint), ("data", P)]
+
+
+class DeviceEvent(C.Structure):            # XIDeviceEvent, as far as needed (XIRawEvent
+    _fields_ = [("type", I), ("serial", UL), ("send_event", I), ("display", P),  # starts alike)
+                ("extension", I), ("evtype", I), ("time", UL), ("deviceid", I),
+                ("sourceid", I), ("detail", I), ("root", UL), ("event", UL), ("child", UL),
+                ("root_x", C.c_double), ("root_y", C.c_double)]
+
+
+class EventMask(C.Structure):
+    _fields_ = [("deviceid", I), ("mask_len", I), ("mask", C.POINTER(C.c_ubyte))]
+
+
+class GrabModifiers(C.Structure):
+    _fields_ = [("modifiers", I), ("status", I)]
+
+
+class DeviceInfo(C.Structure):
+    _fields_ = [("deviceid", I), ("name", C.c_char_p), ("use", I), ("attachment", I),
+                ("enabled", I), ("num_classes", I), ("classes", C.POINTER(C.POINTER(I)))]
+
+
+class Monitor(C.Structure):
+    _fields_ = [("name", UL), ("primary", I), ("automatic", I), ("noutput", I),
+                ("x", I), ("y", I), ("width", I), ("height", I),
+                ("mwidth", I), ("mheight", I), ("outputs", P)]
+
+
+for lib, name, res, args in [
+    (X, "XOpenDisplay", P, [C.c_char_p]), (X, "XDefaultRootWindow", UL, [P]),
+    (X, "XConnectionNumber", I, [P]), (X, "XPending", I, [P]), (X, "XNextEvent", I, [P, P]),
+    (X, "XGetEventData", I, [P, P]), (X, "XFreeEventData", None, [P, P]),
+    (X, "XFlush", I, [P]), (X, "XSync", I, [P, I]), (X, "XSetErrorHandler", P, [P]),
+    (X, "XQueryExtension", I, [P, C.c_char_p, C.POINTER(I), C.POINTER(I), C.POINTER(I)]),
+    (XI, "XIQueryVersion", I, [P, C.POINTER(I), C.POINTER(I)]),
+    (XI, "XISelectEvents", I, [P, UL, C.POINTER(EventMask), I]),
+    (XI, "XIGrabTouchBegin", I, [P, I, UL, I, C.POINTER(EventMask), I, C.POINTER(GrabModifiers)]),
+    (XI, "XIAllowTouchEvents", I, [P, I, C.c_uint, UL, I]),
+    (XI, "XIQueryDevice", C.POINTER(DeviceInfo), [P, I, C.POINTER(I)]),
+    (XI, "XIFreeDeviceInfo", None, [C.POINTER(DeviceInfo)]),
+    (XF, "XFixesQueryVersion", I, [P, C.POINTER(I), C.POINTER(I)]),
+    (XF, "XFixesHideCursor", None, [P, UL]), (XF, "XFixesShowCursor", None, [P, UL]),
+    (XT, "XTestFakeMotionEvent", I, [P, I, I, I, UL]),
+    (XT, "XTestFakeButtonEvent", I, [P, C.c_uint, I, UL]),
+    (XR, "XRRGetMonitors", C.POINTER(Monitor), [P, UL, I, C.POINTER(I)]),
+    (XR, "XRRFreeMonitors", None, [C.POINTER(Monitor)]),
+]:
+    f = getattr(lib, name)
+    f.restype, f.argtypes = res, args
+
+GENERIC = 35
+ALL_DEVICES, ALL_MASTERS = 0, 1
+HIERARCHY, RAW_BUTTON, RAW_MOTION = 11, 15, 17
+TOUCH_BEGIN, TOUCH_UPDATE, TOUCH_END = 18, 19, 20
+TOUCH_CLASS, DIRECT_TOUCH = 8, 1
+ACCEPT, REJECT = 6, 7
+ANY_MODIFIER = -(1 << 31)                  # XIAnyModifier as a C int
+
+errors = []
+_on_error = C.CFUNCTYPE(I, P, P)(lambda d, e: errors.append(C.cast(e, C.POINTER(C.c_ubyte))[32]) or 0)
+
+
+def mask(device, *events):
+    m = (C.c_ubyte * 5)()
+    for e in events:
+        m[e >> 3] |= 1 << (e & 7)
+    return EventMask(device, len(m), m)
+
+
+class Screen:
+    """Everything that talks to the X server; the GTK side only draws the ring."""
+
+    def __init__(self):
+        self.dpy = X.XOpenDisplay(None)
+        if not self.dpy:
+            sys.exit("touch-gestures: no display")
+        X.XSetErrorHandler(C.cast(_on_error, P))   # never let an X error end us
+        self.root = X.XDefaultRootWindow(self.dpy)
+        op, ev, er = I(), I(), I()
+        if not X.XQueryExtension(self.dpy, b"XInputExtension", C.byref(op), C.byref(ev), C.byref(er)):
+            sys.exit("touch-gestures: no XInput")
+        self.xi = op.value
+        major, minor = I(2), I(2)
+        if XI.XIQueryVersion(self.dpy, C.byref(major), C.byref(minor)) or (major.value, minor.value) < (2, 2):
+            sys.exit("touch-gestures: X server has no multitouch (XInput 2.2)")
+        XF.XFixesQueryVersion(self.dpy, C.byref(I(4)), C.byref(I(0)))
+        self.master = 2
+        self.touchscreens, self.ignore = set(), set()
+        self.devices()
+        m = [mask(ALL_MASTERS, RAW_MOTION, RAW_BUTTON), mask(ALL_DEVICES, HIERARCHY)]
+        XI.XISelectEvents(self.dpy, self.root, (EventMask * 2)(*m), 2)
+        mods = GrabModifiers(ANY_MODIFIER, 0)
+        grab = mask(ALL_MASTERS, TOUCH_BEGIN, TOUCH_UPDATE, TOUCH_END)
+        del errors[:]
+        failed = XI.XIGrabTouchBegin(self.dpy, ALL_MASTERS, self.root, 0, C.byref(grab), 1, C.byref(mods))
+        X.XSync(self.dpy, 0)
+        if failed or errors:
+            sys.exit("touch-gestures: another program already watches touches (%s)" % (errors or mods.status))
+        self.ev = C.create_string_buffer(192)
+        self.cookie = Cookie.from_buffer(self.ev)
+        self.hidden = False
+
+    def devices(self):
+        """Which devices are touchscreens, and which are fake (XTest): moving either
+        must not count as "using the mouse"."""
+        n = I()
+        info = XI.XIQueryDevice(self.dpy, ALL_DEVICES, C.byref(n))
+        touch, fake = set(), set()
+        for i in range(n.value):
+            d = info[i]
+            if b"XTEST" in (d.name or b""):
+                fake.add(d.deviceid)
+            for c in range(d.num_classes):
+                cls = d.classes[c]
+                if cls[0] == TOUCH_CLASS and cls[2] == DIRECT_TOUCH:
+                    touch.add(d.deviceid)
+        XI.XIFreeDeviceInfo(info)
+        self.touchscreens, self.ignore = touch, touch | fake
+
+    def fd(self):
+        return X.XConnectionNumber(self.dpy)
+
+    def events(self):
+        """Yields (kind, touch id, x, y, source device) for everything waiting."""
+        while X.XPending(self.dpy):
+            X.XNextEvent(self.dpy, self.ev)
+            c = self.cookie
+            if c.type != GENERIC or c.extension != self.xi or not X.XGetEventData(self.dpy, self.ev):
+                continue
+            try:
+                e = C.cast(c.data, C.POINTER(DeviceEvent)).contents
+                if c.evtype in (TOUCH_BEGIN, TOUCH_UPDATE, TOUCH_END):
+                    self.master = e.deviceid
+                    yield c.evtype, e.detail, e.root_x, e.root_y, e.sourceid
+                elif c.evtype in (RAW_MOTION, RAW_BUTTON):
+                    yield c.evtype, 0, 0, 0, e.sourceid
+                elif c.evtype == HIERARCHY:
+                    self.devices()
+            finally:
+                X.XFreeEventData(self.dpy, self.ev)
+
+    def allow(self, ids, mode):
+        for tid in ids:
+            XI.XIAllowTouchEvents(self.dpy, self.master, tid, self.root, mode)
+        X.XFlush(self.dpy)
+
+    def monitor_at(self, x, y):
+        n = I()
+        mons = XR.XRRGetMonitors(self.dpy, self.root, 1, C.byref(n))
+        found = None
+        for i in range(n.value):
+            m = mons[i]
+            rect = (m.x, m.y, m.width, m.height)
+            if found is None or (m.x <= x < m.x + m.width and m.y <= y < m.y + m.height):
+                found = rect
+        if mons:
+            XR.XRRFreeMonitors(mons)
+        return found or (0, 0, 1 << 15, 1 << 15)
+
+    def pointer_to(self, x, y):
+        XT.XTestFakeMotionEvent(self.dpy, -1, int(x), int(y), 0)
+        X.XFlush(self.dpy)
+
+    def right_click(self, x, y):
+        XT.XTestFakeMotionEvent(self.dpy, -1, int(x), int(y), 0)
+        XT.XTestFakeButtonEvent(self.dpy, 3, 1, 0)
+        XT.XTestFakeButtonEvent(self.dpy, 3, 0, 0)
+        X.XFlush(self.dpy)
+
+    def cursor(self, show):
+        if show == self.hidden:
+            (XF.XFixesShowCursor if show else XF.XFixesHideCursor)(self.dpy, self.root)
+            X.XFlush(self.dpy)
+            self.hidden = not show
+
+
+# ---------------------------------------------------------------- doing
+def tell_gestures(word):
+    """Hand a gesture to mac-gestures (Task View, app switcher, desktops)."""
+    try:
+        fd = os.open(FIFO, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        log("mac-gestures is not running")
+        return
+    try:
+        os.write(fd, (word + "\n").encode())
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def main():
+    lock = open(os.path.join(RUNTIME, "touch-gestures.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("touch-gestures is already running")
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import GLib, Gtk, Gdk, Gio
+    import cairo
+
+    scr = Screen()
+
+    # the on-screen keyboard comes up by itself only while the touchscreen is in use
+    keyboard = None
+    source = Gio.SettingsSchemaSource.get_default()
+    if source and source.lookup("org.onboard.auto-show", True):
+        keyboard = Gio.Settings.new("org.onboard.auto-show")
+
+    def touch_mode(on):
+        scr.cursor(not on)
+        if keyboard is not None and keyboard.get_boolean("enabled") != on:
+            keyboard.set_boolean("enabled", on)
+
+    # press-and-hold ring
+    size = 64
+    ring = Gtk.Window(type=Gtk.WindowType.POPUP)
+    ring.set_app_paintable(True)
+    visual = ring.get_screen().get_rgba_visual()
+    if visual:
+        ring.set_visual(visual)
+    ring.set_default_size(size, size)
+    ring.realize()
+    ring.input_shape_combine_region(cairo.Region())          # touches go through it
+    ring.progress = 0.0
+
+    def draw(_w, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        c, r = size / 2, size / 2 - 6
+        cr.set_line_width(4)
+        cr.arc(c, c, r, 0, 2 * math.pi)
+        cr.set_source_rgba(1, 1, 1, 0.25)
+        cr.stroke_preserve()
+        cr.set_source_rgba(0, 0, 0, 0.18)
+        cr.set_line_width(6)
+        cr.stroke()
+        cr.set_line_width(4)
+        cr.arc(c, c, r, -math.pi / 2, -math.pi / 2 + 2 * math.pi * ring.progress)
+        cr.set_source_rgba(0.04, 0.52, 1.0, 0.95)            # macOS accent blue
+        cr.stroke()
+        return True
+    ring.connect("draw", draw)
+
+    class Out:
+        def own(self, ids):
+            scr.allow(ids, ACCEPT)
+
+        def give(self, ids):
+            scr.allow(ids, REJECT)
+
+        def ring(self, at):
+            if at is None:
+                ring.hide()
+                return
+            x, y, p = at
+            ring.progress = min(1.0, max(0.0, p))
+            ring.move(int(x - size / 2), int(y - size / 2))
+            if not ring.get_visible():
+                ring.show()
+            ring.queue_draw()
+
+        def right_click(self, x, y):
+            scr.right_click(x, y)
+
+        def swipe(self, way, fingers):
+            tell_gestures("touch:%s:%d" % (way, fingers))
+
+        def step(self, way):
+            tell_gestures("touch:step:%d" % way)
+
+        def done(self):
+            tell_gestures("touch:done")
+
+        def edge(self, side, x, y, screen):
+            sx, sy, sw, sh = screen
+            if side == "left":
+                tell_gestures("touch:taskview")
+            elif side == "right":
+                subprocess.Popen([os.path.join(BIN, "cc-open")], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif side == "top":
+                scr.pointer_to(x, sy)                        # the top bar slides in
+            else:
+                scr.pointer_to(x, sy + sh - 1)               # the dock slides in
+
+    rec = Recognizer(Out())
+    timer = [None]
+
+    def schedule():
+        if timer[0]:
+            GLib.source_remove(timer[0])
+            timer[0] = None
+        wait = rec.tick(time.monotonic())
+        if wait is not None:
+            def again():
+                timer[0] = None
+                schedule()
+                return False
+            timer[0] = GLib.timeout_add(max(1, int(wait * 1000)), again)
+
+    def on_x(*_):
+        try:
+            for kind, tid, x, y, src in scr.events():
+                now = time.monotonic()
+                if kind == TOUCH_BEGIN:
+                    touch_mode(True)
+                    rec.begin(tid, x, y, now, scr.monitor_at(x, y) if not rec.touches else rec.screen)
+                elif kind == TOUCH_UPDATE:
+                    rec.update(tid, x, y, now)
+                elif kind == TOUCH_END:
+                    rec.end(tid, now)
+                elif src not in scr.ignore:
+                    touch_mode(False)
+            schedule()
+        except Exception as e:
+            log("failed: %r" % e)
+            if rec.touches:                  # never leave a touch stuck with us
+                rec.decide("pass")
+                rec.touches.clear()
+                rec.reset()
+        return True
+
+    def bye(*_):
+        touch_mode(False)
+        Gtk.main_quit()
+        return False
+
+    try:
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+        signal_add = GLibUnix.signal_add
+    except (ValueError, ImportError):
+        signal_add = GLib.unix_signal_add
+    for sig in (2, 15, 1):                   # SIGINT, SIGTERM, SIGHUP
+        signal_add(GLib.PRIORITY_HIGH, sig, bye)
+    touch_mode(False)
+    GLib.io_add_watch(scr.fd(), GLib.PRIORITY_HIGH, GLib.IOCondition.IN, on_x)
+    on_x()
+    log("watching the touchscreen")
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

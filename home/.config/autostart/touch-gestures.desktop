@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Touchscreen gestures
+Comment=Press and hold to right-click, edge swipes, three and four finger gestures
+Exec=@HOME@/.local/bin/touch-gestures
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

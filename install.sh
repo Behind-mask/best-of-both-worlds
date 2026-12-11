@@ -57,7 +57,9 @@ install_packages() {
     python3-pil gir1.2-gtk-3.0 gir1.2-wnck-3.0 gir1.2-nm-1.0 libinput10 acl x11-utils
     pulseaudio-utils sound-theme-freedesktop curl light-locker gir1.2-lightdm-1
     pipewire-audio   # sound through PipeWire (replaces PulseAudio): earbuds keep a good mic and sound
-    gnome-software gnome-software-plugin-flatpak flatpak)   # the app store
+    gnome-software gnome-software-plugin-flatpak flatpak   # the app store
+    onboard iio-sensor-proxy at-spi2-core x11-xserver-utils   # touch keyboard, screen rotation
+    libxi6 libxfixes3 libxtst6 libxrandr2)                     # touchscreen gestures
   [ -n "$(find /usr/lib -name libwhiskermenu.so -print -quit 2>/dev/null)" ] ||
     pkgs+=(xfce4-whiskermenu-plugin)
   sudo apt-get update || warn "could not refresh the package list"
@@ -221,6 +223,21 @@ gsettings set $i color-scheme prefer-dark
 gsettings set $i gtk-theme WhiteSur-Dark
 gsettings set $i icon-theme WhiteSur-dark
 gsettings set org.blueman.general plugin-list "['!StatusNotifierItem', '!StatusIcon', '!ConnectionNotifier']"
+# Touch keyboard (Onboard): starts hidden, docked at the bottom like the Windows one, and
+# comes up by itself only when a text box is tapped on the touchscreen (touch-gestures
+# switches auto-show on while the touchscreen is in use). Typing on the real keyboard
+# hides it and keeps it away for 10 minutes. Text boxes are found through accessibility.
+gsettings set org.gnome.desktop.interface toolkit-accessibility true
+o=org.onboard
+gsettings set $o start-minimized true
+gsettings set $o show-status-icon false
+gsettings set $o system-theme-tracking-enabled false
+gsettings set $o theme /usr/share/onboard/themes/Nightshade.theme
+gsettings set $o.window docking-enabled true
+gsettings set $o.window docking-aspect-change-range '[0.0, 3.0]'   # keys fill the width
+gsettings set $o.auto-show enabled false
+gsettings set $o.auto-show hide-on-key-press true
+gsettings set $o.auto-show hide-on-key-press-pause 600.0
 # Lock with the macOS-style login screen (light-locker); only it locks on sleep.
 xfconf-query -c xfce4-session -p /general/LockCommand -n -t string -s "$HOME/.local/bin/mac-lock"
 xfconf-query -c xfce4-screensaver -p /lock/sleep-activation -n -t bool -s false
@@ -266,12 +283,19 @@ main() {
   fetch_source
   if [ -z "$SKIP_SYSTEM" ]; then
     install_packages
-    if [ ! -f "$STATE/gsettings.old" ]; then
-      for k in "org.gnome.desktop.interface color-scheme" "org.gnome.desktop.interface gtk-theme" \
-               "org.gnome.desktop.interface icon-theme" "org.blueman.general plugin-list"; do
-        v=$(gsettings get $k 2>/dev/null) && printf '%s %s\n' "$k" "$v"
-      done >"$STATE/gsettings.old"
-    fi
+    # Each setting's value from before the first install, for uninstall. Settings added
+    # in later versions are saved when this runs again to update.
+    touch "$STATE/gsettings.old"
+    for k in "org.gnome.desktop.interface color-scheme" "org.gnome.desktop.interface gtk-theme" \
+             "org.gnome.desktop.interface icon-theme" "org.blueman.general plugin-list" \
+             "org.gnome.desktop.interface toolkit-accessibility" "org.onboard start-minimized" \
+             "org.onboard show-status-icon" "org.onboard system-theme-tracking-enabled" \
+             "org.onboard theme" "org.onboard.window docking-enabled" \
+             "org.onboard.window docking-aspect-change-range" "org.onboard.auto-show enabled" \
+             "org.onboard.auto-show hide-on-key-press" "org.onboard.auto-show hide-on-key-press-pause"; do
+      grep -q "^$k " "$STATE/gsettings.old" && continue
+      v=$(gsettings get $k 2>/dev/null) && printf '%s %s\n' "$k" "$v" >>"$STATE/gsettings.old"
+    done
   fi
   install_themes
   [ -n "$DOCK" ] && [ -z "$SKIP_SYSTEM" ] && install_dock

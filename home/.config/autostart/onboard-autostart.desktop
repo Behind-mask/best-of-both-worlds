@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Onboard (touch keyboard)
+Comment=On-screen keyboard: starts hidden, comes up when a text box is tapped on the touchscreen
+Exec=onboard --startup-delay=3.0
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
