@@ -9,8 +9,9 @@
   3 fingers up / down   Task View / show the desktop (same as the touchpad)
   3 fingers sideways    switch apps (keep sliding to move, lift to choose)
   4 fingers sideways    switch desktops
-  touching              hides the mouse pointer until the mouse or touchpad is used, and
-                        lets the on-screen keyboard come up when a text box is tapped
+  touching              hides the mouse pointer until the mouse or touchpad is used
+  tablet posture        a text box tapped on the touchscreen brings up the on-screen keyboard
+                        (only when folded into a tablet or tent: see Posture)
 
 Everything else (tap, drag, scroll, pinch, two fingers) goes to the app exactly as
 before. How: an X "touch grab" shows us each touch first. Within a moment (the finger
@@ -207,6 +208,65 @@ class Recognizer:
             self.decide("pass")
             return None
         return max(0.005, self.t2 + TWO_WAIT - now)
+
+
+# ---------------------------------------------------------------- posture
+TILT_IN, TILT_OUT = 55, 45     # screen leaning back this far (degrees): held like a tablet
+SIDEWAYS = 0.6                 # share of gravity across the screen: held sideways
+
+
+class Posture:
+    """Laptop or tablet, from the accelerometer in the screen. This Yoga's firmware
+    never says when it is folded back, so judge by how the screen is held: upright as
+    in a laptop, or sideways, upside down (tent), or leaning back past TILT_IN (held
+    like a tablet, or lying flat). Changes count once they have lasted a second."""
+
+    def __init__(self):
+        self.dev = None
+        for name in sorted(os.listdir("/sys/bus/iio/devices")) if os.path.isdir("/sys/bus/iio/devices") else []:
+            d = os.path.join("/sys/bus/iio/devices", name)
+            try:
+                with open(os.path.join(d, "name")) as f:
+                    if "accel" in f.read() and os.path.exists(os.path.join(d, "in_accel_z_raw")):
+                        self.dev = d
+                        break
+            except OSError:
+                pass
+        self.tablet, self.seen, self.since = False, False, 0.0
+
+    def read(self):
+        try:
+            return [int(open(os.path.join(self.dev, "in_accel_%s_raw" % a)).read()) for a in "xyz"]
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def judge(x, y, z, was):
+        g = math.sqrt(x * x + y * y + z * z)
+        if g < 1:
+            return was
+        if abs(x) > SIDEWAYS * g or y > SIDEWAYS * g:      # sideways, or upside down
+            return True
+        tilt = math.degrees(math.atan2(-z, -y))              # 0: upright, 90: flat, face up
+        if tilt > TILT_IN:
+            return True
+        if tilt < TILT_OUT:
+            return False
+        return was
+
+    def poll(self, now):
+        """Returns True when the posture has just changed."""
+        v = self.dev and self.read()
+        if not v:
+            return False
+        seen = self.judge(*v, self.tablet)
+        if seen != self.seen:
+            self.seen, self.since = seen, now
+        elif seen != self.tablet and now - self.since >= 1.0:
+            self.tablet = seen
+            log("posture: %s" % ("tablet" if seen else "laptop"))
+            return True
+        return False
 
 
 # ---------------------------------------------------------------- X
@@ -427,16 +487,36 @@ def main():
 
     scr = Screen()
 
-    # the on-screen keyboard comes up by itself only while the touchscreen is in use
+    # The on-screen keyboard comes up by itself only in tablet posture, and only while
+    # the touchscreen is the thing in use (a mouse click in a text box never brings it).
     keyboard = None
     source = Gio.SettingsSchemaSource.get_default()
     if source and source.lookup("org.onboard.auto-show", True):
         keyboard = Gio.Settings.new("org.onboard.auto-show")
+    posture = Posture()
+    touching = [False]
+
+    def auto_keyboard():
+        on = touching[0] and posture.tablet
+        if keyboard is not None and keyboard.get_boolean("enabled") != on:
+            keyboard.set_boolean("enabled", on)
 
     def touch_mode(on):
         scr.cursor(not on)
-        if keyboard is not None and keyboard.get_boolean("enabled") != on:
-            keyboard.set_boolean("enabled", on)
+        touching[0] = on
+        auto_keyboard()
+
+    def hide_keyboard():
+        Gio.bus_get_sync(Gio.BusType.SESSION, None).call(
+            "org.onboard.Onboard", "/org/onboard/Onboard/Keyboard", "org.onboard.Onboard.Keyboard",
+            "Hide", None, None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None, None, None)
+
+    def check_posture():
+        if posture.poll(time.monotonic()):
+            auto_keyboard()
+            if not posture.tablet:           # unfolded: put the keyboard away, like Windows
+                hide_keyboard()
+        return True
 
     # press-and-hold ring
     size = 64
@@ -563,6 +643,8 @@ def main():
     for sig in (2, 15, 1):                   # SIGINT, SIGTERM, SIGHUP
         signal_add(GLib.PRIORITY_HIGH, sig, bye)
     touch_mode(False)
+    if posture.dev:
+        GLib.timeout_add(250, check_posture)
     GLib.io_add_watch(scr.fd(), GLib.PRIORITY_HIGH, GLib.IOCondition.IN, on_x)
     on_x()
     log("watching the touchscreen")

@@ -224,9 +224,9 @@ gsettings set $i gtk-theme WhiteSur-Dark
 gsettings set $i icon-theme WhiteSur-dark
 gsettings set org.blueman.general plugin-list "['!StatusNotifierItem', '!StatusIcon', '!ConnectionNotifier']"
 # Touch keyboard (Onboard): starts hidden, docked at the bottom like the Windows one, and
-# comes up by itself only when a text box is tapped on the touchscreen (touch-gestures
-# switches auto-show on while the touchscreen is in use). Typing on the real keyboard
-# hides it and keeps it away for 10 minutes. Text boxes are found through accessibility.
+# comes up by itself only when the laptop is folded into a tablet or tent and a text box
+# is tapped on the touchscreen (touch-gestures switches auto-show on then). Typing on a
+# real keyboard hides it for a minute. Text boxes are found through accessibility.
 gsettings set org.gnome.desktop.interface toolkit-accessibility true
 o=org.onboard
 gsettings set $o start-minimized true
@@ -237,7 +237,7 @@ gsettings set $o.window docking-enabled true
 gsettings set $o.window docking-aspect-change-range '[0.0, 3.0]'   # keys fill the width
 gsettings set $o.auto-show enabled false
 gsettings set $o.auto-show hide-on-key-press true
-gsettings set $o.auto-show hide-on-key-press-pause 600.0
+gsettings set $o.auto-show hide-on-key-press-pause 60.0
 # Lock with the macOS-style login screen (light-locker); only it locks on sleep.
 xfconf-query -c xfce4-session -p /general/LockCommand -n -t string -s "$HOME/.local/bin/mac-lock"
 xfconf-query -c xfce4-screensaver -p /lock/sleep-activation -n -t bool -s false
