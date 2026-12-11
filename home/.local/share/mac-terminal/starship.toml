@@ -1,0 +1,26 @@
+# The macOS Terminal prompt: "you@computer folder % ". Used by mac-terminal/bashrc.
+add_newline = false
+format = "$username@$hostname $directory$character"
+
+[username]
+show_always = true
+style_user = ""
+style_root = ""
+format = "$user"
+
+[hostname]
+ssh_only = false
+format = "$hostname"
+
+[directory]
+truncation_length = 1
+truncate_to_repo = false
+home_symbol = "~"
+read_only = ""
+style = ""
+format = "$path "
+
+[character]
+success_symbol = "%"
+error_symbol = "%"
+format = "$symbol "

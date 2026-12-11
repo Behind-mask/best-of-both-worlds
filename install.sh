@@ -238,6 +238,21 @@ gsettings set $o.window docking-aspect-change-range '[0.0, 3.0]'   # keys fill t
 gsettings set $o.auto-show enabled false
 gsettings set $o.auto-show hide-on-key-press true
 gsettings set $o.auto-show hide-on-key-press-pause 60.0
+# Terminal looks like the Mac's: Menlo-like font, solid Terminal.app colors, no banner, and
+# new windows open at 80 x 24 characters. The prompt and the 16 colors are set in
+# ~/.local/share/mac-terminal/bashrc; theme-toggle switches the colors with light and dark.
+t=org.linuxliteos.LiteTerminal
+if gsettings list-keys $t >/dev/null 2>&1; then
+  gsettings set $t use-system-font false
+  gsettings set $t font 'DejaVu Sans Mono 12'
+  gsettings set $t background '#1E1E1E'
+  gsettings set $t foreground '#F2F2F2'
+  gsettings set $t opacity 1.0
+  gsettings set $t show-logo false
+  gsettings set $t custom-size-enabled true
+  gsettings set $t custom-width 834
+  gsettings set $t custom-height 476   # 80 x 24 characters, with the padding from gtk.css
+fi
 # Lock with the macOS-style login screen (light-locker); only it locks on sleep.
 xfconf-query -c xfce4-session -p /general/LockCommand -n -t string -s "$HOME/.local/bin/mac-lock"
 xfconf-query -c xfce4-screensaver -p /lock/sleep-activation -n -t bool -s false
@@ -260,6 +275,9 @@ EOF
   # like Notepad on Windows: save and close the window to apply.
   grep -qF 'KUBE_EDITOR=' "$HOME/.bashrc" 2>/dev/null ||
     printf 'export KUBE_EDITOR="mousepad --disable-server"  # kubectl edit in a window; best-of-both-worlds\n' >>"$HOME/.bashrc"
+  # The macOS Terminal prompt and colors, read at the end of ~/.bashrc.
+  grep -qF 'mac-terminal/bashrc' "$HOME/.bashrc" 2>/dev/null ||
+    printf '[ -f ~/.local/share/mac-terminal/bashrc ] && . ~/.local/share/mac-terminal/bashrc  # macOS Terminal look; best-of-both-worlds\n' >>"$HOME/.bashrc"
   rm -f "$STATE/uninstalling" "$STATE/remove.list"
 }
 
@@ -292,7 +310,12 @@ main() {
              "org.onboard show-status-icon" "org.onboard system-theme-tracking-enabled" \
              "org.onboard theme" "org.onboard.window docking-enabled" \
              "org.onboard.window docking-aspect-change-range" "org.onboard.auto-show enabled" \
-             "org.onboard.auto-show hide-on-key-press" "org.onboard.auto-show hide-on-key-press-pause"; do
+             "org.onboard.auto-show hide-on-key-press" "org.onboard.auto-show hide-on-key-press-pause" \
+             "org.linuxliteos.LiteTerminal font" "org.linuxliteos.LiteTerminal use-system-font" \
+             "org.linuxliteos.LiteTerminal background" "org.linuxliteos.LiteTerminal foreground" \
+             "org.linuxliteos.LiteTerminal opacity" "org.linuxliteos.LiteTerminal show-logo" \
+             "org.linuxliteos.LiteTerminal custom-size-enabled" "org.linuxliteos.LiteTerminal custom-width" \
+             "org.linuxliteos.LiteTerminal custom-height"; do
       grep -q "^$k " "$STATE/gsettings.old" && continue
       v=$(gsettings get $k 2>/dev/null) && printf '%s %s\n' "$k" "$v" >>"$STATE/gsettings.old"
     done

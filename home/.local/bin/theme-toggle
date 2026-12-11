@@ -22,6 +22,12 @@ gsettings set org.gnome.desktop.interface icon-theme $i
 # GTK4 / libadwaita apps
 mkdir -p ~/.config/gtk-4.0
 printf '[Settings]\ngtk-application-prefer-dark-theme=%s\n' $dm > ~/.config/gtk-4.0/settings.ini
+# Terminal: Terminal.app's colors for each mode (new terminal windows use them)
+if gsettings list-keys org.linuxliteos.LiteTerminal >/dev/null 2>&1; then
+  if [ "$want" = light ]; then bg='#FFFFFF'; fg='#000000'; else bg='#1E1E1E'; fg='#F2F2F2'; fi
+  gsettings set org.linuxliteos.LiteTerminal background "$bg"
+  gsettings set org.linuxliteos.LiteTerminal foreground "$fg"
+fi
 # Dock + window-preview colors
 cp ~/.config/gtk-3.0/dock-$want.css ~/.config/gtk-3.0/dock-colors.css
 # Top bar: frosted background so it reads well when it slides over windows

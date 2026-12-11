@@ -135,3 +135,8 @@ plug.docklike-shelf {
   color: alpha(@list_fg, 0.75);
 }
 /* === end clipboard history === */
+
+/* Terminal: a little room around the text, like macOS Terminal */
+vte-terminal {
+  padding: 4px 8px;
+}

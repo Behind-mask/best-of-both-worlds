@@ -1,0 +1,31 @@
+# macOS Terminal look for bash: the plain "you@computer folder %" prompt, Terminal.app's
+# colors and a "Last login" line. Read at the end of ~/.bashrc; best-of-both-worlds.
+# To get your old prompt back, delete the line that reads this file from ~/.bashrc.
+case $- in *i*) ;; *) return ;; esac
+
+# Prompt. Starship, when it is in use, draws the same prompt from its own settings.
+if [ -n "${STARSHIP_SHELL:-}" ]; then
+  export STARSHIP_CONFIG="$HOME/.local/share/mac-terminal/starship.toml"
+else
+  if [ "${EUID:-1}" = 0 ]; then PS1='\u@\h \W # '; else PS1='\u@\h \W % '; fi
+  PS1='\[\e]0;\u@\h: \w\a\]'"$PS1"           # window title, as on a Mac
+fi
+
+# Terminal.app's sixteen colors (the "Basic" profile), in terminals that can be told them.
+if [ -n "${VTE_VERSION:-}" ] && [ -t 1 ]; then
+  _c=0
+  for _rgb in 000000 C23621 25BC24 ADAD27 492EE1 D338D3 33BBC8 CBCCCD \
+              818383 FC391F 31E722 EAEC23 5833FF F935F8 14F0F0 E9EBEB; do
+    printf '\e]4;%s;#%s\a' "$_c" "$_rgb"; _c=$((_c + 1))
+  done
+  unset _c _rgb
+fi
+
+# "Last login: Thu Dec 11 19:53:15 on pts/1", once per window, not in shells started inside it.
+if [ -z "${BOBW_LOGIN_SHOWN:-}" ] && [ -t 1 ]; then
+  export BOBW_LOGIN_SHOWN=1
+  _f="$HOME/.cache/mac-terminal-last-login"
+  [ -s "$_f" ] && printf 'Last login: %s\n' "$(cat "$_f")"
+  mkdir -p "$HOME/.cache" && printf '%s on %s\n' "$(date '+%a %b %e %H:%M:%S')" "$(tty | sed 's|^/dev/||')" >"$_f"
+  unset _f
+fi
