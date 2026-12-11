@@ -11,13 +11,24 @@ touch-to-laptop maps the touchscreen to the turned screen again by itself.
   auto-rotate --toggle-lock   lock / unlock; prints "locked" or "unlocked"
   auto-rotate --status        prints "locked" or "unlocked"
 """
-import glob, os, re, subprocess, sys
+import glob, os, re, subprocess, sys, time
 
 LOCK = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
                     "bobw", "rotation-locked")
 TURN = {"normal": "normal", "bottom-up": "inverted", "left-up": "left", "right-up": "right"}
 BUILTIN = ("eDP", "LVDS", "DSI")
 LIDS = glob.glob("/proc/acpi/button/lid/*/state")
+LOG = os.path.expanduser("~/.cache/auto-rotate.log")
+CHECK = 3          # seconds between checks that the screen still matches the sensor
+
+
+def log(msg):
+    try:
+        big = os.path.exists(LOG) and os.path.getsize(LOG) > 100_000
+        with open(LOG, "w" if big else "a") as f:
+            f.write(time.strftime("%H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
 
 
 def locked():
@@ -47,16 +58,24 @@ def rotate(orientation):
     want = TURN.get(orientation)
     if not want or locked() or lid_closed():
         return
-    try:
-        out = subprocess.run(["xrandr", "--query"], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
+    try:      # --current: no probing of the video ports, which can take seconds
+        out = subprocess.run(["xrandr", "--current"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        log("could not read the screens: %r" % e)
         return
     on = re.findall(r"^(\S+) connected(?: primary)? \d+x\d+\+-?\d+\+-?\d+ ?(left|right|inverted)?",
                     out, re.M)
     builtin = [(n, r or "normal") for n, r in on if n.startswith(BUILTIN)]
     if len(on) != 1 or not builtin or builtin[0][1] == want:
         return
-    subprocess.run(["xrandr", "--output", builtin[0][0], "--rotate", want], timeout=10)
+    log("%s: turning %s from %s to %s" % (orientation, builtin[0][0], builtin[0][1], want))
+    try:
+        r = subprocess.run(["xrandr", "--output", builtin[0][0], "--rotate", want],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode:
+            log("xrandr failed: " + r.stderr.strip())
+    except (OSError, subprocess.SubprocessError) as e:
+        log("xrandr failed: %r" % e)
 
 
 def main():
@@ -110,6 +129,15 @@ def main():
     os.makedirs(os.path.dirname(LOCK), exist_ok=True)
     mon = Gio.File.new_for_path(LOCK).monitor_file(Gio.FileMonitorFlags.NONE, None)
     mon.connect("changed", lambda *a: None if locked() else soon())
+
+    # A missed or failed turn must not leave the screen stuck (upside down in laptop
+    # mode, say): every few seconds make sure the screen matches the sensor.
+    def check():
+        if state["sensor"] and not state["pending"]:
+            rotate(orientation())
+        return True
+    GLib.timeout_add_seconds(CHECK, check)
+    log("started")
     GLib.MainLoop().run()
 
 
