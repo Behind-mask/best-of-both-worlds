@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+GenericName=System Settings
+Comment=Every setting in one place: network, displays, sound, wallpaper, default apps and more
+Exec=@HOME@/.local/bin/system-settings
+Icon=preferences-system
+Categories=Settings;DesktopSettings;XFCE;
+Keywords=settings;preferences;control panel;system;network;wifi;wallpaper;background;default apps;browser;display;keyboard;mouse;touchpad;power;battery;sound;bluetooth;
+StartupNotify=true
+Actions=Network;Wallpaper;DefaultApps;
+
+[Desktop Action Network]
+Name=Network
+Exec=@HOME@/.local/bin/system-settings network
+
+[Desktop Action Wallpaper]
+Name=Wallpaper
+Exec=@HOME@/.local/bin/system-settings wallpaper
+
+[Desktop Action DefaultApps]
+Name=Default Apps
+Exec=@HOME@/.local/bin/system-settings default-apps

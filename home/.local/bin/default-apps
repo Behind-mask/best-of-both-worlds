@@ -1,0 +1,3 @@
+#!/bin/sh
+# Old name: opens Settings on the default-apps page (system-settings).
+exec "$HOME/.local/bin/system-settings" default-apps "$@"
