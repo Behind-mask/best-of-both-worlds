@@ -1,0 +1,1756 @@
+#!/usr/bin/env python3
+# macOS-style desktop widgets: glassy, rounded cards that sit on the desktop under your windows.
+#   System:   Storage, Memory (RAM) and CPU rings, network down/up speed with a live graph.
+#             Click the Storage ring for a storage scan (biggest folders, what can be cleaned).
+#   Calendar: today's date, your next meetings (with a Join button for Teams/Zoom/Meet links)
+#             and the month. Shows calendars you subscribe to by their iCal (.ics) link, plus
+#             events you add yourself.
+# Drag a widget to move it. Right-click for its menu. Run `desktop-widgets` again (or "Widgets"
+# in the menu) to choose which widgets are shown. One process hosts every widget.
+import calendar as pycal
+import datetime as dt
+import hashlib, json, os, re, subprocess, sys, threading, time, urllib.error, urllib.request
+from zoneinfo import ZoneInfo
+import gi
+gi.require_version('Gtk', '3.0'); gi.require_version('Gdk', '3.0')
+gi.require_version('PangoCairo', '1.0')
+from gi.repository import Gtk, Gdk, GLib, Gio, GdkPixbuf, Pango, PangoCairo
+import cairo
+
+APP_ID = 'local.bobw.DesktopWidgets'
+CONF_DIR = os.path.join(GLib.get_user_config_dir(), 'desktop-widgets')
+CACHE_DIR = os.path.join(GLib.get_user_cache_dir(), 'desktop-widgets')
+CONF = os.path.join(CONF_DIR, 'config.json')
+EVENTS = os.path.join(CONF_DIR, 'events.json')
+MARGIN = 18          # room round the card for its shadow
+RADIUS = 22
+TOP_BAR = 30
+FEED_REFRESH_S = 15 * 60
+
+BLUE, GREEN, ORANGE, RED, PINK, PURPLE = '#0A84FF', '#30D158', '#FF9F0A', '#FF3B30', '#FF375F', '#BF5AF2'
+CAL_COLORS = [BLUE, PURPLE, ORANGE, GREEN, PINK, '#64D2FF', '#FFD60A']
+
+CSS = b"""
+window.widget { background: transparent; }
+.widget label { color: @wfg; }
+.title { font-weight: 700; font-size: 10.5pt; }
+.dim { color: @wdim; }
+.small { font-size: 8.5pt; }
+.tiny { font-size: 7.5pt; font-weight: 600; }
+.ring-label { font-size: 8.5pt; font-weight: 600; }
+.speed { font-size: 11pt; font-weight: 700; }
+.weekday { color: #FF3B30; font-weight: 800; font-size: 9pt; letter-spacing: 1px; }
+.bigday { font-size: 34pt; font-weight: 300; }
+.month { color: #FF3B30; font-weight: 800; font-size: 8.5pt; letter-spacing: 1px; }
+.dow { font-size: 7.5pt; font-weight: 700; color: @wdim; }
+.day { font-size: 8.5pt; font-weight: 600; min-width: 20px; min-height: 18px; border-radius: 999px; }
+.day.other { color: @wfaint; }
+.day.today { background-color: #FF3B30; color: #ffffff; }
+.day.picked { background-color: @wsel; }
+.ev-title { font-weight: 700; font-size: 9pt; }
+.ev-time { font-size: 8pt; color: @wdim; }
+button.join { background-image: none; background-color: #30D158; color: #ffffff; border: none;
+              border-radius: 999px; padding: 0 9px; min-height: 18px; font-size: 7.5pt; font-weight: 800;
+              box-shadow: none; text-shadow: none; }
+button.join label { color: #ffffff; }
+button.join:hover { background-color: #2CC250; }
+"""
+THEMES = {
+    False: '@define-color wfg #1d1d1f; @define-color wdim rgba(29,29,31,0.58); '
+           '@define-color wfaint rgba(29,29,31,0.28); @define-color wsel rgba(0,0,0,0.10);',
+    True: '@define-color wfg #f5f5f7; @define-color wdim rgba(245,245,247,0.60); '
+          '@define-color wfaint rgba(245,245,247,0.28); @define-color wsel rgba(255,255,255,0.16);',
+}
+
+
+# ---------------------------------------------------------------- small helpers
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.tmp', 'w') as f:
+        json.dump(data, f, indent=2)
+    os.replace(path + '.tmp', path)
+
+
+def dark_mode():
+    return 'dark' in (Gtk.Settings.get_default().props.gtk_theme_name or '').lower()
+
+
+def rgba(hexcolor, a=1.0):
+    c = Gdk.RGBA(); c.parse(hexcolor); c.alpha = a
+    return c
+
+
+def rounded(cr, x, y, w, h, r):
+    r = min(r, w / 2, h / 2)
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -1.5708, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, 1.5708)
+    cr.arc(x + r, y + h - r, r, 1.5708, 3.1416)
+    cr.arc(x + r, y + r, r, 3.1416, 4.7124)
+    cr.close_path()
+
+
+def human(n, per_s=False):
+    units = ['B', 'KB', 'MB', 'GB', 'TB']
+    i = 0
+    n = float(n)
+    while n >= 1000 and i < len(units) - 1:
+        n /= 1000; i += 1
+    s = f'{n:.0f}' if n >= 100 or i == 0 else f'{n:.1f}'
+    return f'{s} {units[i]}' + ('/s' if per_s else '')
+
+
+def open_uri(uri):
+    try:
+        Gio.AppInfo.launch_default_for_uri(uri, None)
+    except GLib.Error:
+        subprocess.Popen(['xdg-open', uri])
+
+
+LOG = os.path.join(CACHE_DIR, 'log.txt')
+
+
+def redact(url):
+    """A calendar link without its secret part, for the log."""
+    return re.sub(r'(private-)[0-9a-f]+', r'\1…', re.sub(r'\?.*', '', url))
+
+
+def log(msg):
+    print('desktop-widgets:', msg, file=sys.stderr)
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        if os.path.exists(LOG) and os.path.getsize(LOG) > 200_000:
+            os.replace(LOG, LOG + '.old')
+        with open(LOG, 'a') as f:
+            f.write(f'{dt.datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n')
+    except OSError:
+        pass
+
+
+def bg(fn, done):
+    """Run fn() on a thread and hand its result to done() on the main loop."""
+    def work():
+        try:
+            r = fn()
+        except Exception as e:
+            print('desktop-widgets:', e, file=sys.stderr)
+            r = None
+        GLib.idle_add(lambda: done(r) and False)
+    threading.Thread(target=work, daemon=True).start()
+
+
+# ---------------------------------------------------------------- frosted wallpaper
+
+class Backdrop:
+    """A blurred copy of each monitor's wallpaper, so a card can look like frosted glass
+    over the part of the wallpaper it covers (Xfce's compositor cannot blur by itself)."""
+
+    def __init__(self):
+        self.cache = {}        # connector -> (key, pixbuf)
+        self.listeners = []
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+            bus.signal_subscribe(None, 'org.xfce.Xfconf', 'PropertyChanged', '/org/xfce/Xfconf',
+                                 'xfce4-desktop', Gio.DBusSignalFlags.NONE, self.on_xfconf)
+        except GLib.Error:
+            pass
+
+    def on_xfconf(self, *args):
+        prop = args[5].unpack()[1] if len(args) > 5 else ''
+        if prop.endswith('last-image') or prop.endswith('image-style'):
+            self.cache.clear()
+            GLib.timeout_add(400, self.notify)
+
+    def notify(self):
+        for fn in self.listeners:
+            fn()
+        return False
+
+    @staticmethod
+    def wallpaper(connector):
+        def q(p):
+            r = subprocess.run(['xfconf-query', '-c', 'xfce4-desktop', '-p', p], capture_output=True, text=True)
+            return r.stdout.strip() if r.returncode == 0 else ''
+        for mon in (f'monitor{connector}', 'monitor0'):
+            path = q(f'/backdrop/screen0/{mon}/workspace0/last-image')
+            if path and os.path.exists(path):
+                return path
+        return ''
+
+    def get(self, monitor):
+        """(pixbuf, x, y) of the blurred wallpaper of a Gdk.Monitor, or None."""
+        geo = monitor.get_geometry()
+        conn = monitor.get_model() or '0'
+        hit = self.cache.get(conn)
+        if hit and hit[0][1:] == (geo.width, geo.height):
+            return (hit[1], geo.x, geo.y) if hit[1] else None
+        path = self.wallpaper(conn)
+        pix = None
+        if path:
+            try:
+                pix = self.blur(path, geo.width, geo.height)
+            except Exception as e:
+                print('desktop-widgets: no frosted backdrop:', e, file=sys.stderr)
+        self.cache[conn] = ((path, geo.width, geo.height), pix)
+        return (pix, geo.x, geo.y) if pix else None
+
+    @staticmethod
+    def blur(path, w, h):
+        from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+        key = hashlib.sha1(f'{path}{os.path.getmtime(path)}{w}x{h}'.encode()).hexdigest()
+        out = os.path.join(CACHE_DIR, f'frost-{key}.png')
+        if not os.path.exists(out):
+            with Image.open(path) as im:
+                small = ImageOps.fit(im.convert('RGB'), (w // 4, h // 4))   # blur small: fast
+            small = small.filter(ImageFilter.GaussianBlur(9))
+            small = ImageEnhance.Color(small).enhance(1.5)                  # macOS vibrancy
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            for old in os.listdir(CACHE_DIR):
+                if old.startswith('frost-'):
+                    os.remove(os.path.join(CACHE_DIR, old))
+            small.resize((w, h), Image.BILINEAR).save(out + '.tmp', 'PNG')
+            os.replace(out + '.tmp', out)
+        return GdkPixbuf.Pixbuf.new_from_file(out)
+
+
+# ---------------------------------------------------------------- the glass card
+
+class Widget(Gtk.Window):
+    name = 'widget'
+    size = (340, 170)
+
+    def __init__(self, app):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.app = app
+        self.set_application(app)
+        self.set_title(f'{self.label} widget')
+        self.get_style_context().add_class('widget')
+        vis = self.get_screen().get_rgba_visual()
+        if vis:
+            self.set_visual(vis)
+        self.set_app_paintable(True)
+        self.set_decorated(False)
+        self.set_resizable(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_accept_focus(False)
+        self.set_type_hint(Gdk.WindowTypeHint.DESKTOP)   # stays on the desktop, under windows
+        self.stick()
+        self.set_keep_below(True)
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
+                        Gdk.EventMask.POINTER_MOTION_MASK)
+        self.connect('draw', self.on_draw)
+        self.connect('button-press-event', self.on_press)
+        self.connect('motion-notify-event', self.on_motion)
+        self.connect('button-release-event', self.on_release)
+        self.connect('configure-event', self.on_configure)
+        self.press = None
+        self.moved = False
+        self.save_id = 0
+
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.body.set_margin_top(MARGIN + 14); self.body.set_margin_bottom(MARGIN + 14)
+        self.body.set_margin_start(MARGIN + 16); self.body.set_margin_end(MARGIN + 16)
+        cw, ch = self.size
+        self.body.set_size_request(cw - 32, ch - 28)
+        self.add(self.body)
+        self.build()
+        self.body.show_all()
+        self.place()
+        # xfdesktop is a desktop window too: if it (re)starts after us it would cover the widgets
+        GLib.timeout_add_seconds(8, self.raise_in_layer)
+        GLib.timeout_add_seconds(60, self.raise_in_layer)
+
+    def raise_in_layer(self):
+        gw = self.get_window()
+        if gw:
+            gw.raise_()
+        return self.get_mapped()
+
+    # where it goes
+    def default_pos(self, mon_geo, index):
+        cw, ch = self.size
+        x = mon_geo.x + mon_geo.width - cw - 24 - MARGIN
+        y = mon_geo.y + TOP_BAR + 16 - MARGIN + index * (ch + 16)
+        return x, y
+
+    def place(self):
+        conf = self.app.conf['widgets'].get(self.name, {})
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        geo = mon.get_geometry()
+        x, y = conf.get('x'), conf.get('y')
+        cw, ch = self.size
+        fits = x is not None and any(
+            disp.get_monitor(i).get_geometry().x - MARGIN <= x + MARGIN and
+            x + cw + MARGIN <= disp.get_monitor(i).get_geometry().x + disp.get_monitor(i).get_geometry().width + MARGIN
+            for i in range(disp.get_n_monitors()))
+        if not fits:
+            x, y = self.default_pos(geo, self.index)
+        self.move(int(x), int(y))
+
+    # moving it
+    def on_press(self, _w, ev):
+        if ev.button == 1 and ev.type == Gdk.EventType.BUTTON_PRESS:
+            self.press = (ev.x_root, ev.y_root, ev.time)
+            self.moved = False
+        elif ev.button == 3:
+            self.popup_menu(ev)
+        return False
+
+    def on_motion(self, _w, ev):
+        if self.press and not self.moved and abs(ev.x_root - self.press[0]) + abs(ev.y_root - self.press[1]) > 6:
+            self.moved = True
+            self.begin_move_drag(1, int(self.press[0]), int(self.press[1]), self.press[2])
+        return False
+
+    def on_release(self, _w, ev):
+        self.press = None
+        return False
+
+    def clicked(self):
+        """True for a plain click (not the end of a drag): for child event boxes."""
+        return not self.moved
+
+    def on_configure(self, _w, ev):
+        self.queue_draw()
+        if self.save_id:
+            GLib.source_remove(self.save_id)
+        self.save_id = GLib.timeout_add(700, self.save_pos)
+        return False
+
+    def save_pos(self):
+        self.save_id = 0
+        x, y = self.get_position()
+        self.app.conf['widgets'].setdefault(self.name, {}).update(x=x, y=y)
+        self.app.save_conf()
+        return False
+
+    # the glass
+    def on_draw(self, _w, cr):
+        w, h = self.get_allocated_width(), self.get_allocated_height()
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        m = MARGIN
+        cw, ch = w - 2 * m, h - 2 * m
+        dark = self.app.dark
+
+        # soft shadow
+        for i in range(1, m):
+            rounded(cr, m - i, m - i + 5, cw + 2 * i, ch + 2 * i, RADIUS + i)
+            cr.set_source_rgba(0, 0, 0, 0.018 * (1 - i / m) ** 1.5 * (2 if dark else 1))
+            cr.fill()
+
+        cr.save()
+        rounded(cr, m, m, cw, ch, RADIUS)
+        cr.clip()
+        # frosted wallpaper behind the card
+        gw = self.get_window()
+        frost = None
+        if gw:
+            mon = self.get_display().get_monitor_at_window(gw)
+            frost = self.app.backdrop.get(mon) if mon else None
+        if frost:
+            pix, mx, my = frost
+            _ok, ox, oy = gw.get_origin()
+            Gdk.cairo_set_source_pixbuf(cr, pix, mx - ox, my - oy)
+            cr.paint()
+            cr.set_source_rgba(*((0.11, 0.11, 0.13, 0.55) if dark else (1, 1, 1, 0.50)))
+        else:
+            cr.set_source_rgba(*((0.16, 0.16, 0.18, 0.92) if dark else (0.97, 0.97, 0.98, 0.92)))
+        cr.paint()
+        # gloss: a bright sheen over the top, fading out, and a soft diagonal light
+        g = cairo.LinearGradient(0, m, 0, m + ch)
+        g.add_color_stop_rgba(0, 1, 1, 1, 0.30 if not dark else 0.14)
+        g.add_color_stop_rgba(0.45, 1, 1, 1, 0.04)
+        g.add_color_stop_rgba(1, 0, 0, 0, 0.05 if not dark else 0.12)
+        cr.set_source(g)
+        cr.paint()
+        g = cairo.LinearGradient(m, m, m + cw * 0.6, m + ch)
+        g.add_color_stop_rgba(0, 1, 1, 1, 0.16 if not dark else 0.06)
+        g.add_color_stop_rgba(0.5, 1, 1, 1, 0)
+        cr.set_source(g)
+        cr.paint()
+        cr.restore()
+
+        # edges: a light rim on top (glass catching light) and a hairline outline
+        cr.set_line_width(1)
+        rounded(cr, m + 0.5, m + 0.5, cw - 1, ch - 1, RADIUS - 0.5)
+        g = cairo.LinearGradient(0, m, 0, m + ch)
+        g.add_color_stop_rgba(0, 1, 1, 1, 0.75 if not dark else 0.28)
+        g.add_color_stop_rgba(0.5, 1, 1, 1, 0.15 if not dark else 0.06)
+        g.add_color_stop_rgba(1, 1, 1, 1, 0.35 if not dark else 0.10)
+        cr.set_source(g)
+        cr.stroke()
+        rounded(cr, m - 0.5, m - 0.5, cw + 1, ch + 1, RADIUS + 0.5)
+        cr.set_source_rgba(0, 0, 0, 0.12 if not dark else 0.45)
+        cr.stroke()
+        return False
+
+    # menu
+    def popup_menu(self, ev):
+        menu = Gtk.Menu()
+        items = self.menu_items() + [None, ('Edit Widgets…', self.app.show_chooser),
+                                     ('Remove Widget', lambda: self.app.set_shown(self.name, False))]
+        for it in items:
+            if it is None:
+                menu.append(Gtk.SeparatorMenuItem())
+                continue
+            mi = Gtk.MenuItem(label=it[0])
+            mi.connect('activate', lambda _m, fn=it[1]: fn())
+            menu.append(mi)
+        menu.show_all()
+        menu.attach_to_widget(self, None)
+        menu.popup_at_pointer(ev)
+
+    def menu_items(self):
+        return []
+
+    def theme_changed(self):
+        self.queue_draw()
+
+
+# ---------------------------------------------------------------- System widget
+
+class Ring(Gtk.DrawingArea):
+    def __init__(self, color, size=74):
+        super().__init__()
+        self.color = color
+        self.value = 0.0
+        self.text = ''
+        self.set_size_request(size, size)
+        self.connect('draw', self.on_draw)
+
+    def set(self, value, text):
+        self.value = max(0.0, min(1.0, value))
+        self.text = text
+        self.queue_draw()
+
+    def on_draw(self, w, cr):
+        s = min(w.get_allocated_width(), w.get_allocated_height())
+        cx, cy = w.get_allocated_width() / 2, w.get_allocated_height() / 2
+        lw = 7.5
+        r = s / 2 - lw / 2 - 1
+        dark = dark_mode()
+        cr.set_line_width(lw)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        c = rgba(self.color)
+        cr.set_source_rgba(c.red, c.green, c.blue, 0.22)
+        cr.arc(cx, cy, r, 0, 6.2832)
+        cr.stroke()
+        if self.value > 0.005:
+            start = -1.5708
+            end = start + 6.2832 * self.value
+            g = cairo.LinearGradient(cx - r, cy - r, cx + r, cy + r)
+            g.add_color_stop_rgba(0, min(1, c.red + 0.25), min(1, c.green + 0.25), min(1, c.blue + 0.25), 1)
+            g.add_color_stop_rgba(1, c.red, c.green, c.blue, 1)
+            cr.set_source(g)
+            cr.arc(cx, cy, r, start, end)
+            cr.stroke()
+        layout = w.create_pango_layout(self.text)
+        layout.set_font_description(Pango.FontDescription('Sans Bold 12'))
+        tw, th = layout.get_pixel_size()
+        cr.move_to(cx - tw / 2, cy - th / 2)
+        cr.set_source_rgba(*((0.96, 0.96, 0.97, 1) if dark else (0.11, 0.11, 0.12, 1)))
+        PangoCairo.show_layout(cr, layout)
+        return False
+
+
+class Graph(Gtk.DrawingArea):
+    """Down and up speed over the last minute."""
+    N = 60
+
+    def __init__(self):
+        super().__init__()
+        self.down = [0.0] * self.N
+        self.up = [0.0] * self.N
+        self.set_size_request(-1, 34)
+        self.connect('draw', self.on_draw)
+
+    def push(self, d, u):
+        self.down = self.down[1:] + [d]
+        self.up = self.up[1:] + [u]
+        self.queue_draw()
+
+    def on_draw(self, w, cr):
+        W, H = w.get_allocated_width(), w.get_allocated_height()
+        top = max(max(self.down), max(self.up), 50_000)
+        step = W / (self.N - 1)
+        for data, color, fill in ((self.down, BLUE, 0.28), (self.up, PINK, 0.18)):
+            c = rgba(color)
+            cr.move_to(0, H)
+            for i, v in enumerate(data):
+                cr.line_to(i * step, H - 2 - (H - 4) * v / top)
+            cr.line_to(W, H)
+            cr.close_path()
+            g = cairo.LinearGradient(0, 0, 0, H)
+            g.add_color_stop_rgba(0, c.red, c.green, c.blue, fill)
+            g.add_color_stop_rgba(1, c.red, c.green, c.blue, 0.02)
+            cr.set_source(g)
+            cr.fill()
+            for i, v in enumerate(data):
+                (cr.move_to if i == 0 else cr.line_to)(i * step, H - 2 - (H - 4) * v / top)
+            cr.set_source_rgba(c.red, c.green, c.blue, 0.95)
+            cr.set_line_width(1.6)
+            cr.set_line_join(cairo.LINE_JOIN_ROUND)
+            cr.stroke()
+        return False
+
+
+class SystemWidget(Widget):
+    name = 'system'
+    label = 'System'
+    size = (360, 214)
+    index = 0
+
+    def build(self):
+        import psutil
+        self.psutil = psutil
+        head = Gtk.Box(spacing=6)
+        t = Gtk.Label(label='System', xalign=0); t.get_style_context().add_class('title')
+        head.pack_start(t, True, True, 0)
+        self.uptime = Gtk.Label(xalign=1); self.uptime.get_style_context().add_class('small')
+        self.uptime.get_style_context().add_class('dim')
+        head.pack_end(self.uptime, False, False, 0)
+        self.body.pack_start(head, False, False, 0)
+
+        rings = Gtk.Box(spacing=0, homogeneous=True)
+        rings.set_margin_top(8)
+        self.rings = {}
+        for key, label, color, tip in (('disk', 'Storage', BLUE, 'Click for a storage scan'),
+                                       ('mem', 'Memory', GREEN, None),
+                                       ('cpu', 'CPU', ORANGE, None)):
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            ring = Ring(color)
+            ring.set_halign(Gtk.Align.CENTER)
+            col.pack_start(ring, False, False, 0)
+            l1 = Gtk.Label(label=label); l1.get_style_context().add_class('ring-label')
+            l2 = Gtk.Label(); l2.get_style_context().add_class('tiny'); l2.get_style_context().add_class('dim')
+            col.pack_start(l1, False, False, 0)
+            col.pack_start(l2, False, False, 0)
+            if tip:
+                eb = Gtk.EventBox(visible_window=False)
+                eb.add(col)
+                eb.set_tooltip_text(tip)
+                eb.connect('button-release-event', lambda _w, e: e.button == 1 and self.clicked() and self.app.storage_scan())
+                rings.pack_start(eb, True, True, 0)
+            else:
+                rings.pack_start(col, True, True, 0)
+            self.rings[key] = (ring, l2)
+        self.body.pack_start(rings, False, False, 0)
+
+        net = Gtk.Box(spacing=10)
+        net.set_margin_top(10)
+        self.down_l = Gtk.Label(xalign=0); self.down_l.get_style_context().add_class('speed')
+        self.up_l = Gtk.Label(xalign=0); self.up_l.get_style_context().add_class('speed')
+        for arrow, color, lbl in (('↓', BLUE, self.down_l), ('↑', PINK, self.up_l)):
+            a = Gtk.Label(); a.set_markup(f'<span foreground="{color}" weight="heavy">{arrow}</span>')
+            net.pack_start(a, False, False, 0)
+            lbl.set_width_chars(9)
+            net.pack_start(lbl, False, False, 0)
+        self.iface_l = Gtk.Label(xalign=1); self.iface_l.get_style_context().add_class('small')
+        self.iface_l.get_style_context().add_class('dim')
+        self.iface_l.set_ellipsize(Pango.EllipsizeMode.END)
+        net.pack_end(self.iface_l, True, True, 0)
+        self.body.pack_start(net, False, False, 0)
+        self.graph = Graph()
+        self.graph.set_margin_top(2)
+        self.body.pack_start(self.graph, True, True, 0)
+
+        psutil.cpu_percent(None)
+        self.last_net = (time.monotonic(), psutil.net_io_counters())
+        self.tick = 0
+        self.update()
+        GLib.timeout_add(1000, self.update)
+
+    def update(self):
+        ps = self.psutil
+        now = time.monotonic()
+        io = ps.net_io_counters()
+        t0, io0 = self.last_net
+        dtm = max(now - t0, 0.001)
+        d = max(0, io.bytes_recv - io0.bytes_recv) / dtm
+        u = max(0, io.bytes_sent - io0.bytes_sent) / dtm
+        self.last_net = (now, io)
+        self.down_l.set_text(human(d, True))
+        self.up_l.set_text(human(u, True))
+        self.graph.push(d, u)
+
+        if self.tick % 2 == 0:
+            cpu = ps.cpu_percent(None)
+            self.rings['cpu'][0].set(cpu / 100, f'{cpu:.0f}%')
+            self.rings['cpu'][1].set_text(f'{ps.cpu_count()} cores')
+            vm = ps.virtual_memory()
+            used = vm.total - vm.available
+            self.rings['mem'][0].set(used / vm.total, f'{used / vm.total * 100:.0f}%')
+            self.rings['mem'][1].set_text(f'{human(used)} of {human(vm.total)}')
+        if self.tick % 30 == 0:
+            du = ps.disk_usage('/')
+            self.rings['disk'][0].set(du.used / du.total, f'{du.used / du.total * 100:.0f}%')
+            self.rings['disk'][1].set_text(f'{human(du.free)} free')
+            self.iface_l.set_text(self.network_name())
+            up = int(time.time() - ps.boot_time())
+            self.uptime.set_text(f'up {up // 86400}d {up % 86400 // 3600}h' if up >= 86400
+                                 else f'up {up // 3600}h {up % 3600 // 60}m')
+        self.tick += 1
+        return True
+
+    def network_name(self):
+        try:
+            out = subprocess.run(['nmcli', '-t', '-f', 'TYPE,STATE,CONNECTION', 'device'],
+                                 capture_output=True, text=True, timeout=3).stdout
+            for line in out.splitlines():
+                typ, state, name = (line.split(':', 2) + ['', ''])[:3]
+                if state == 'connected' and typ in ('wifi', 'ethernet'):
+                    return ('Wi-Fi · ' if typ == 'wifi' else 'Ethernet · ') + name
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return 'Offline'
+
+    def menu_items(self):
+        return [('Storage Scan…', self.app.storage_scan),
+                ('Task Manager…', lambda: subprocess.Popen(
+                    ['sh', '-c', 'exec xfce4-taskmanager 2>/dev/null || exec x-terminal-emulator -e btop']))]
+
+
+# ---------------------------------------------------------------- storage scan window
+
+class StorageScan(Gtk.Window):
+    def __init__(self, app):
+        super().__init__(title='Storage')
+        self.set_application(app)
+        self.set_default_size(560, 620)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name('drive-harddisk')
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for side in ('top', 'bottom', 'start', 'end'):
+            getattr(outer, f'set_margin_{side}')(18)
+        self.add(outer)
+
+        import psutil
+        du = psutil.disk_usage('/')
+        h = Gtk.Label(xalign=0)
+        h.set_markup('<span size="x-large" weight="bold">This Computer</span>')
+        outer.pack_start(h, False, False, 0)
+        sub = Gtk.Label(xalign=0)
+        sub.set_markup(f'<b>{human(du.used)}</b> used of {human(du.total)} · '
+                       f'<b>{human(du.free)}</b> available')
+        outer.pack_start(sub, False, False, 0)
+        self.bar = Gtk.DrawingArea()
+        self.bar.set_size_request(-1, 22)
+        self.bar.connect('draw', self.draw_bar)
+        self.parts = [('Used', du.used, BLUE)]
+        self.total = du.total
+        outer.pack_start(self.bar, False, False, 0)
+        self.legend = Gtk.Label(xalign=0, wrap=True)
+        outer.pack_start(self.legend, False, False, 0)
+
+        self.status = Gtk.Label(xalign=0)
+        self.spinner = Gtk.Spinner()
+        st = Gtk.Box(spacing=8)
+        st.pack_start(self.spinner, False, False, 0)
+        st.pack_start(self.status, False, False, 0)
+        outer.pack_start(st, False, False, 0)
+
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.list = Gtk.ListBox()
+        self.list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.list.connect('row-activated', lambda _l, row: open_uri(GLib.filename_to_uri(row.path)))
+        sw.add(self.list)
+        outer.pack_start(sw, True, True, 0)
+
+        btns = Gtk.Box(spacing=8)
+        again = Gtk.Button(label='Scan Again')
+        again.connect('clicked', lambda _b: self.scan())
+        btns.pack_end(again, False, False, 0)
+        outer.pack_start(btns, False, False, 0)
+        self.show_all()
+        self.scan()
+
+    def draw_bar(self, w, cr):
+        W, H = w.get_allocated_width(), w.get_allocated_height()
+        rounded(cr, 0, 0, W, H, 6)
+        cr.save(); cr.clip()
+        cr.set_source_rgba(0.5, 0.5, 0.5, 0.18)
+        cr.paint()
+        x = 0
+        for _n, size, color in self.parts:
+            c = rgba(color)
+            ww = W * size / self.total
+            cr.rectangle(x, 0, ww, H)
+            cr.set_source_rgba(c.red, c.green, c.blue, 1)
+            cr.fill()
+            x += ww
+        cr.restore()
+        return False
+
+    def scan(self):
+        self.spinner.start()
+        self.status.set_text('Scanning your storage…')
+        for row in self.list.get_children():
+            self.list.remove(row)
+        bg(self.do_scan, self.show_result)
+
+    @staticmethod
+    def du(path):
+        r = subprocess.run(['du', '-xsb', path], capture_output=True, text=True)
+        try:
+            return int(r.stdout.split()[0])
+        except (IndexError, ValueError):
+            return 0
+
+    def do_scan(self):
+        home = os.path.expanduser('~')
+        items = []
+        for e in os.scandir(home):
+            if e.is_symlink():
+                continue
+            p = e.path
+            size = self.du(p) if e.is_dir() else e.stat().st_size
+            if size > 1_000_000:
+                items.append((p, size))
+        # the biggest folders inside the hidden ones say more than ".config 3.6 GB"
+        detail = []
+        for hidden in ('.cache', '.config', '.local/share', '.var/app'):
+            base = os.path.join(home, hidden)
+            if os.path.isdir(base):
+                for e in os.scandir(base):
+                    if e.is_dir() and not e.is_symlink():
+                        s = self.du(e.path)
+                        if s > 100_000_000:
+                            detail.append((e.path, s))
+        system = [(p, self.du(p)) for p in ('/usr', '/var/lib/flatpak', '/var/cache/apt', '/opt', '/snap')
+                  if os.path.isdir(p)]
+        trash = self.du(os.path.join(home, '.local/share/Trash'))
+        cache = self.du(os.path.join(home, '.cache'))
+        return dict(items=sorted(items, key=lambda x: -x[1]), detail=sorted(detail, key=lambda x: -x[1])[:10],
+                    system=sorted(system, key=lambda x: -x[1]), trash=trash, cache=cache, home=home)
+
+    def show_result(self, r):
+        self.spinner.stop()
+        if not r:
+            self.status.set_text('The scan failed.')
+            return True
+        home_total = sum(s for _p, s in r['items'])
+        sys_total = sum(s for _p, s in r['system'])
+        import psutil
+        used = psutil.disk_usage('/').used
+        other = max(0, used - home_total - sys_total)
+        self.parts = [('Your files', home_total, BLUE), ('Apps & system', sys_total, PURPLE),
+                      ('Other', other, ORANGE)]
+        self.bar.queue_draw()
+        self.legend.set_markup('   '.join(f'<span foreground="{c}">●</span> {n} {human(s)}' for n, s, c in self.parts))
+        self.status.set_markup(f'Done. Cache <b>{human(r["cache"])}</b> · Trash <b>{human(r["trash"])}</b> '
+                               '(safe to clear)')
+        biggest = max([s for _p, s in r['items'] + r['detail'] + r['system']] + [1])
+
+        def section(title):
+            row = Gtk.ListBoxRow(activatable=False, selectable=False)
+            row.path = None
+            l = Gtk.Label(xalign=0)
+            l.set_markup(f'<b>{title}</b>')
+            l.set_margin_top(10)
+            row.add(l)
+            self.list.add(row)
+
+        def item(path, size, color):
+            row = Gtk.ListBoxRow()
+            row.path = path
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            box.set_margin_top(4); box.set_margin_bottom(4)
+            top = Gtk.Box(spacing=8)
+            name = path.replace(r['home'], '~', 1)
+            n = Gtk.Label(label=name, xalign=0)
+            n.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            top.pack_start(n, True, True, 0)
+            top.pack_end(Gtk.Label(label=human(size)), False, False, 0)
+            box.pack_start(top, False, False, 0)
+            bar = Gtk.LevelBar(min_value=0, max_value=1, value=size / biggest)
+            bar.set_size_request(-1, 5)
+            box.pack_start(bar, False, False, 0)
+            row.add(box)
+            row.set_tooltip_text('Open in Files')
+            self.list.add(row)
+
+        section('Home folder')
+        for p, s in r['items'][:14]:
+            item(p, s, BLUE)
+        section('Biggest app data and caches')
+        for p, s in r['detail']:
+            item(p, s, ORANGE)
+        section('System')
+        for p, s in r['system']:
+            item(p, s, PURPLE)
+        self.list.show_all()
+        return True
+
+
+# ---------------------------------------------------------------- calendar data
+
+WIN_TZ = {  # Outlook / Teams send Windows zone names
+    'India Standard Time': 'Asia/Kolkata', 'Sri Lanka Standard Time': 'Asia/Colombo',
+    'Pacific Standard Time': 'America/Los_Angeles', 'Mountain Standard Time': 'America/Denver',
+    'Central Standard Time': 'America/Chicago', 'Eastern Standard Time': 'America/New_York',
+    'GMT Standard Time': 'Europe/London', 'W. Europe Standard Time': 'Europe/Berlin',
+    'Romance Standard Time': 'Europe/Paris', 'Central Europe Standard Time': 'Europe/Budapest',
+    'Central European Standard Time': 'Europe/Warsaw', 'E. Europe Standard Time': 'Europe/Chisinau',
+    'FLE Standard Time': 'Europe/Kiev', 'GTB Standard Time': 'Europe/Bucharest',
+    'Russian Standard Time': 'Europe/Moscow', 'Arabian Standard Time': 'Asia/Dubai',
+    'Arab Standard Time': 'Asia/Riyadh', 'Pakistan Standard Time': 'Asia/Karachi',
+    'Bangladesh Standard Time': 'Asia/Dhaka', 'Nepal Standard Time': 'Asia/Kathmandu',
+    'SE Asia Standard Time': 'Asia/Bangkok', 'Singapore Standard Time': 'Asia/Singapore',
+    'China Standard Time': 'Asia/Shanghai', 'Tokyo Standard Time': 'Asia/Tokyo',
+    'Korea Standard Time': 'Asia/Seoul', 'AUS Eastern Standard Time': 'Australia/Sydney',
+    'New Zealand Standard Time': 'Pacific/Auckland', 'UTC': 'UTC', 'Coordinated Universal Time': 'UTC',
+    'South Africa Standard Time': 'Africa/Johannesburg', 'Egypt Standard Time': 'Africa/Cairo',
+    'E. South America Standard Time': 'America/Sao_Paulo', 'Canada Central Standard Time': 'America/Regina',
+    'US Mountain Standard Time': 'America/Phoenix', 'Alaskan Standard Time': 'America/Anchorage',
+    'Hawaiian Standard Time': 'Pacific/Honolulu', 'Atlantic Standard Time': 'America/Halifax',
+    'Israel Standard Time': 'Asia/Jerusalem', 'Turkey Standard Time': 'Europe/Istanbul',
+    'Arabic Standard Time': 'Asia/Baghdad', 'West Asia Standard Time': 'Asia/Tashkent',
+    'Myanmar Standard Time': 'Asia/Yangon', 'Taipei Standard Time': 'Asia/Taipei',
+    'W. Australia Standard Time': 'Australia/Perth', 'E. Africa Standard Time': 'Africa/Nairobi',
+    'W. Central Africa Standard Time': 'Africa/Lagos', 'Morocco Standard Time': 'Africa/Casablanca',
+}
+LOCAL = dt.datetime.now().astimezone().tzinfo
+DAYS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU']
+LINK_RE = re.compile(r'https://(?:teams\.microsoft\.com|teams\.live\.com|[\w.-]*zoom\.us|meet\.google\.com|'
+                     r'[\w.-]*webex\.com|meet\.jit\.si|whereby\.com|[\w.-]*gotomeeting\.com|'
+                     r'app\.slack\.com/huddle|discord\.gg)[^\s<>"\'\\)\]]*')
+
+
+def tz_for(name, aliases):
+    if not name:
+        return LOCAL
+    name = name.strip('"')
+    for cand in (aliases.get(name), name, WIN_TZ.get(name), '/'.join(name.split('/')[-2:])):
+        if cand:
+            try:
+                return ZoneInfo(cand)
+            except Exception:
+                pass
+    return LOCAL
+
+
+def parse_dt(value, params, aliases):
+    """(datetime in local time or date, all_day)"""
+    value = value.strip()
+    if params.get('VALUE') == 'DATE' or (len(value) == 8 and value.isdigit()):
+        return dt.datetime.strptime(value[:8], '%Y%m%d').date(), True
+    utc = value.endswith('Z')
+    t = dt.datetime.strptime(value.rstrip('Z')[:15], '%Y%m%dT%H%M%S')
+    t = t.replace(tzinfo=dt.timezone.utc if utc else tz_for(params.get('TZID'), aliases))
+    return t, False
+
+
+def parse_duration(s):
+    m = re.match(r'([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?', s or '')
+    if not m:
+        return None
+    sign = -1 if m.group(1) == '-' else 1
+    w, d, h, mi, se = (int(x or 0) for x in m.groups()[1:])
+    return sign * dt.timedelta(weeks=w, days=d, hours=h, minutes=mi, seconds=se)
+
+
+def unescape(s):
+    return (s.replace('\\n', '\n').replace('\\N', '\n').replace('\\,', ',')
+             .replace('\\;', ';').replace('\\\\', '\\'))
+
+
+def parse_ics(text):
+    """Every VEVENT as a dict of name -> list of (params, value)."""
+    lines = []
+    for raw in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+        if raw.startswith((' ', '\t')) and lines:
+            lines[-1] += raw[1:]
+        else:
+            lines.append(raw)
+    events, aliases, cur, tzid, stack = [], {}, None, None, []
+    for line in lines:
+        if ':' not in line:
+            continue
+        head, value = line.split(':', 1)
+        parts = head.split(';')
+        name = parts[0].upper()
+        params = {}
+        for p in parts[1:]:
+            if '=' in p:
+                k, v = p.split('=', 1)
+                params[k.upper()] = v
+        if name == 'BEGIN':
+            stack.append(value.upper())
+            if value.upper() == 'VEVENT' and len(stack) <= 2:
+                cur = {}
+            continue
+        if name == 'END':
+            if stack:
+                stack.pop()
+            if value.upper() == 'VEVENT' and cur is not None and 'VEVENT' not in stack:
+                events.append(cur); cur = None
+            continue
+        if stack and stack[-1] == 'VTIMEZONE':
+            if name == 'TZID':
+                tzid = value
+            elif name == 'X-LIC-LOCATION' and tzid:
+                aliases[tzid] = value
+        elif cur is not None and stack and stack[-1] == 'VEVENT':
+            cur.setdefault(name, []).append((params, value))
+    return events, aliases
+
+
+def first(ev, key, default=''):
+    v = ev.get(key)
+    return v[0][1] if v else default
+
+
+def expand(ev, aliases, lo, hi):
+    """Start/end datetimes (local) or dates of the event's occurrences between lo and hi (dates)."""
+    if 'DTSTART' not in ev:
+        return []
+    p, v = ev['DTSTART'][0]
+    start, all_day = parse_dt(v, p, aliases)
+    if 'DTEND' in ev:
+        end, _ = parse_dt(ev['DTEND'][0][1], ev['DTEND'][0][0], aliases)
+    else:
+        dur = parse_duration(first(ev, 'DURATION'))
+        end = start + (dur if dur is not None else (dt.timedelta(days=1) if all_day else dt.timedelta(0)))
+    length = end - start
+    if not all_day and isinstance(end, dt.datetime) is False:
+        length = dt.timedelta(hours=1)
+    rrule = first(ev, 'RRULE')
+    if not rrule:
+        return [(start, end, all_day)]
+
+    rule = dict(kv.split('=', 1) for kv in rrule.upper().split(';') if '=' in kv)
+    freq = rule.get('FREQ', 'DAILY')
+    interval = int(rule.get('INTERVAL', '1') or 1)
+    count = int(rule['COUNT']) if 'COUNT' in rule else None
+    until = None
+    if 'UNTIL' in rule:
+        u, _ = parse_dt(rule['UNTIL'], {}, aliases)
+        until = u if isinstance(u, dt.date) and not isinstance(u, dt.datetime) else u.astimezone(LOCAL).date()
+    byday = []
+    for d in rule.get('BYDAY', '').split(','):
+        m = re.match(r'([+-]?\d+)?(MO|TU|WE|TH|FR|SA|SU)$', d.strip())
+        if m:
+            byday.append((int(m.group(1)) if m.group(1) else None, DAYS.index(m.group(2))))
+    bymonthday = [int(x) for x in rule.get('BYMONTHDAY', '').split(',') if x.strip().lstrip('-').isdigit()]
+    bymonth = [int(x) for x in rule.get('BYMONTH', '').split(',') if x.strip().isdigit()]
+    exdates = set()
+    for ep, evs in ev.get('EXDATE', []):
+        for x in evs.split(','):
+            try:
+                t, ad = parse_dt(x, ep, aliases)
+                exdates.add(t if ad else t.astimezone(LOCAL).replace(second=0, microsecond=0))
+            except ValueError:
+                pass
+
+    sd = start if all_day else start.date()          # recurrence runs in the event's own zone
+    week0 = sd - dt.timedelta(days=sd.weekday())
+
+    def matches(d):
+        if bymonth and d.month not in bymonth:
+            return False
+        if freq == 'DAILY':
+            return (d - sd).days % interval == 0 and (not byday or d.weekday() in [b for _n, b in byday])
+        if freq == 'WEEKLY':
+            if ((d - dt.timedelta(days=d.weekday()) - week0).days // 7) % interval:
+                return False
+            return d.weekday() in ([b for _n, b in byday] or [sd.weekday()])
+        if freq == 'MONTHLY':
+            if ((d.year - sd.year) * 12 + d.month - sd.month) % interval:
+                return False
+            if byday:
+                last = pycal.monthrange(d.year, d.month)[1]
+                for n, wd in byday:
+                    if d.weekday() != wd:
+                        continue
+                    if n is None or (n > 0 and (d.day - 1) // 7 + 1 == n) or (n < 0 and (last - d.day) // 7 + 1 == -n):
+                        return True
+                return False
+            days = bymonthday or [sd.day]
+            last = pycal.monthrange(d.year, d.month)[1]
+            return any(d.day == (x if x > 0 else last + 1 + x) for x in days)
+        if freq == 'YEARLY':
+            if (d.year - sd.year) % interval:
+                return False
+            if byday and bymonth:
+                last = pycal.monthrange(d.year, d.month)[1]
+                return any(d.weekday() == wd and (n is None or (n > 0 and (d.day - 1) // 7 + 1 == n) or
+                                                  (n < 0 and (last - d.day) // 7 + 1 == -n)) for n, wd in byday)
+            return d.month == (bymonth[0] if bymonth else sd.month) and d.day == (bymonthday[0] if bymonthday else sd.day)
+        return False
+
+    out = []
+    n = 0
+    d = sd
+    jump_ok = count is None
+    if jump_ok and lo - dt.timedelta(days=400) > d:     # no count to keep: start near the window
+        d = lo - dt.timedelta(days=400)
+    while d <= hi:
+        if until and d > until:
+            break
+        if matches(d):
+            n += 1
+            if all_day:
+                s = d
+            else:
+                s = dt.datetime.combine(d, start.timetz().replace(tzinfo=None), start.tzinfo).astimezone(LOCAL)
+            key = s if all_day else s.replace(second=0, microsecond=0)
+            if key not in exdates and d >= lo - dt.timedelta(days=1):
+                out.append((s, s + length, all_day))
+            if count is not None and n >= count:
+                break
+        d += dt.timedelta(days=1)
+    return out
+
+
+class Event:
+    __slots__ = ('title', 'start', 'end', 'all_day', 'location', 'desc', 'link', 'color', 'cal', 'local_id')
+
+    def __init__(self, **kw):
+        for k in self.__slots__:
+            setattr(self, k, kw.get(k))
+
+    def sort_key(self):
+        if self.all_day:
+            return dt.datetime.combine(self.start, dt.time(0), LOCAL)
+        return self.start
+
+    def day_span(self):
+        if self.all_day:
+            s, e = self.start, max(self.end - dt.timedelta(days=1), self.start)
+        else:
+            s, e = self.start.date(), (self.end - dt.timedelta(seconds=1)).date() if self.end > self.start else self.start.date()
+        return s, e
+
+
+def events_from_ics(text, cal, lo, hi):
+    vevents, aliases = parse_ics(text)
+    overrides = {}
+    out = []
+    for ev in vevents:
+        if 'RECURRENCE-ID' in ev:
+            p, v = ev['RECURRENCE-ID'][0]
+            try:
+                t, ad = parse_dt(v, p, aliases)
+                overrides[(first(ev, 'UID'), t if ad else t.astimezone(LOCAL).replace(second=0, microsecond=0))] = ev
+            except ValueError:
+                pass
+    for ev in vevents:
+        if 'RECURRENCE-ID' in ev:
+            continue
+        uid = first(ev, 'UID')
+        try:
+            occ = expand(ev, aliases, lo, hi)
+        except (ValueError, KeyError) as e:
+            print('desktop-widgets: skipped an event:', e, file=sys.stderr)
+            continue
+        for s, e, ad in occ:
+            key = (uid, s if ad else s.replace(second=0, microsecond=0))
+            src = ev
+            if key in overrides:
+                src = overrides.pop(key)
+                try:
+                    (s, e, ad), = expand({k: v for k, v in src.items() if k != 'RRULE'}, aliases, lo, hi) or [(s, e, ad)]
+                    if not ad:
+                        s, e = s.astimezone(LOCAL), e.astimezone(LOCAL)
+                except ValueError:
+                    pass
+            if first(src, 'STATUS').upper() == 'CANCELLED':
+                continue
+            if not ad:
+                s, e = s.astimezone(LOCAL), e.astimezone(LOCAL)
+            out.append(make_event(src, s, e, ad, cal))
+    for (_uid, _t), src in overrides.items():          # moved occurrences of other series
+        try:
+            for s, e, ad in expand(src, aliases, lo, hi):
+                if first(src, 'STATUS').upper() != 'CANCELLED':
+                    out.append(make_event(src, s.astimezone(LOCAL) if not ad else s,
+                                          e.astimezone(LOCAL) if not ad else e, ad, cal))
+        except ValueError:
+            pass
+    return out
+
+
+def make_event(src, s, e, ad, cal):
+    loc = unescape(first(src, 'LOCATION'))
+    desc = unescape(first(src, 'DESCRIPTION'))
+    url = first(src, 'URL')
+    link = ''
+    for key in ('X-MICROSOFT-SKYPETEAMSMEETINGURL', 'X-GOOGLE-CONFERENCE'):
+        if first(src, key):
+            link = first(src, key)
+    if not link:
+        m = LINK_RE.search(' '.join((loc, url, desc)))
+        link = m.group(0) if m else ''
+    return Event(title=unescape(first(src, 'SUMMARY')) or '(No title)', start=s, end=e, all_day=ad,
+                 location=loc, desc=desc, link=link, color=cal.get('color', BLUE), cal=cal.get('name', ''))
+
+
+class Calendars:
+    """Subscribed iCal links (fetched every 15 minutes, kept on disk for offline use) and the
+    events added in the widget itself."""
+
+    def __init__(self, app, changed):
+        self.app = app
+        self.changed = changed
+        self.texts = {}
+        self.errors = {}
+        self.events = []
+        for c in self.feeds():
+            p = self.cache_path(c['url'])
+            if os.path.exists(p):
+                with open(p, encoding='utf-8', errors='replace') as f:
+                    self.texts[c['url']] = f.read()
+        GLib.timeout_add_seconds(FEED_REFRESH_S, lambda: self.refresh() or True)
+
+    def feeds(self):
+        return self.app.conf.setdefault('calendars', [])
+
+    @staticmethod
+    def cache_path(url):
+        return os.path.join(CACHE_DIR, 'cal-' + hashlib.sha1(url.encode()).hexdigest() + '.ics')
+
+    @staticmethod
+    def fetch(url):
+        u = re.sub(r'^webcals?://', 'https://', url.strip())
+        req = urllib.request.Request(u, headers={'User-Agent': 'desktop-widgets/1.0'})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = r.read(20_000_000).decode('utf-8', errors='replace')
+        except urllib.error.HTTPError as e:
+            log(f'calendar link failed: HTTP {e.code} ({redact(u)})')
+            if e.code == 404 and '/public/' in u:
+                raise ValueError('this is the calendar\'s Public address, which only works for public calendars. '
+                                 'Use the "Secret address in iCal format" instead.') from None
+            if e.code in (401, 403, 404):
+                raise ValueError(f'the server refused it (error {e.code}). The link may be wrong, reset, '
+                                 'or turned off by your organisation.') from None
+            raise ValueError(f'the server answered with error {e.code}') from None
+        except urllib.error.URLError as e:
+            log(f'calendar link failed: {e.reason} ({redact(u)})')
+            raise ValueError(f'could not reach it ({e.reason}). Are you online?') from None
+        if 'BEGIN:VCALENDAR' not in data:
+            log(f'calendar link is not iCal ({redact(u)})')
+            raise ValueError('that link is a web page, not an iCal (.ics) calendar')
+        return data
+
+    def refresh(self, only=None):
+        for c in list(self.feeds()):
+            if only and c['url'] != only:
+                continue
+            url = c['url']
+
+            def got(data, url=url):
+                if isinstance(data, Exception) or data is None:
+                    self.errors[url] = str(data) if data else 'could not be loaded'
+                else:
+                    self.errors.pop(url, None)
+                    self.texts[url] = data
+                    os.makedirs(CACHE_DIR, exist_ok=True)
+                    with open(self.cache_path(url) + '.tmp', 'w', encoding='utf-8') as f:
+                        f.write(data)
+                    os.replace(self.cache_path(url) + '.tmp', self.cache_path(url))
+                self.rebuild()
+                return True
+
+            def work(url=url):
+                try:
+                    return self.fetch(url)
+                except Exception as e:
+                    return e
+            bg(work, got)
+
+    def rebuild(self):
+        today = dt.date.today()
+        lo, hi = today - dt.timedelta(days=45), today + dt.timedelta(days=75)
+        evs = []
+        for c in self.feeds():
+            text = self.texts.get(c['url'])
+            if text:
+                try:
+                    evs += events_from_ics(text, c, lo, hi)
+                except Exception as e:
+                    self.errors[c['url']] = f'could not be read: {e}'
+        for i, le in enumerate(load_json(EVENTS, [])):
+            try:
+                if le.get('all_day'):
+                    s = dt.date.fromisoformat(le['start'][:10]); e = s + dt.timedelta(days=1)
+                else:
+                    s = dt.datetime.fromisoformat(le['start']).astimezone(LOCAL)
+                    e = dt.datetime.fromisoformat(le['end']).astimezone(LOCAL)
+                link = le.get('link') or ''
+                if not link:
+                    m = LINK_RE.search(le.get('location', ''))
+                    link = m.group(0) if m else ''
+                evs.append(Event(title=le.get('title') or '(No title)', start=s, end=e, all_day=bool(le.get('all_day')),
+                                 location=le.get('location', ''), desc='', link=link, color=RED,
+                                 cal='My events', local_id=le.get('id')))
+            except (KeyError, ValueError):
+                pass
+        self.events = sorted(evs, key=Event.sort_key)
+        self.changed()
+
+    def on_day(self, day):
+        out = []
+        for e in self.events:
+            s, en = e.day_span()
+            if s <= day <= en:
+                out.append(e)
+        return out
+
+    def days_with_events(self):
+        days = {}
+        for e in self.events:
+            s, en = e.day_span()
+            d = s
+            while d <= en and (d - s).days < 60:
+                days.setdefault(d, e.color)
+                d += dt.timedelta(days=1)
+        return days
+
+
+# ---------------------------------------------------------------- Calendar widget
+
+class CalendarWidget(Widget):
+    name = 'calendar'
+    label = 'Calendar'
+    size = (360, 214)
+    index = 1
+
+    def build(self):
+        self.picked = None
+        self.picked_timer = 0
+        row = Gtk.Box(spacing=14)
+        self.body.pack_start(row, True, True, 0)
+
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        left.set_size_request(150, -1)
+        self.weekday = Gtk.Label(xalign=0); self.weekday.get_style_context().add_class('weekday')
+        self.bigday = Gtk.Label(xalign=0); self.bigday.get_style_context().add_class('bigday')
+        left.pack_start(self.weekday, False, False, 0)
+        left.pack_start(self.bigday, False, False, 0)
+        self.evbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        self.evbox.set_margin_top(2)
+        left.pack_start(self.evbox, True, True, 0)
+        row.pack_start(left, False, False, 0)
+
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.month = Gtk.Label(xalign=0); self.month.get_style_context().add_class('month')
+        self.month.set_margin_start(4)
+        right.pack_start(self.month, False, False, 0)
+        self.grid = Gtk.Grid(row_spacing=1, column_spacing=2, column_homogeneous=True)
+        right.pack_start(self.grid, True, True, 0)
+        row.pack_start(right, True, True, 0)
+
+        self.cals = Calendars(self.app, self.refresh)
+        self.cals.rebuild()
+        self.cals.refresh()
+        self.last_minute = None
+        GLib.timeout_add_seconds(20, self.tick)
+
+    def tick(self):
+        now = dt.datetime.now()
+        if self.last_minute != (now.date(), now.hour, now.minute):
+            self.refresh()
+        return True
+
+    def refresh(self):
+        now = dt.datetime.now().astimezone()
+        today = now.date()
+        self.last_minute = (today, now.hour, now.minute)
+        day = self.picked or today
+        self.weekday.set_text(day.strftime('%A').upper() if day == today else day.strftime('%a %b').upper())
+        self.bigday.set_text(str(day.day))
+        self.fill_events(day, now)
+        self.fill_month(today)
+        return False
+
+    def fill_events(self, day, now):
+        for c in self.evbox.get_children():
+            c.destroy()
+        evs = self.cals.on_day(day)
+        if day == now.date():
+            evs = [e for e in evs if e.all_day or e.end > now]
+        shown = evs[:3]
+        heading = None
+        if not shown and day == now.date():
+            nxt = [e for e in self.cals.events if not e.all_day and e.start > now] + \
+                  [e for e in self.cals.events if e.all_day and e.start > now.date()]
+            nxt.sort(key=Event.sort_key)
+            if nxt:
+                e = nxt[0]
+                d = e.start if e.all_day else e.start.date()
+                heading = 'Tomorrow' if d == now.date() + dt.timedelta(days=1) else d.strftime('%a %-d %b')
+                shown = [e]
+        if not self.cals.feeds() and not self.cals.events:
+            self.add_note('No calendars yet.\nRight-click › Add Calendar…')
+            self.evbox.show_all()
+            return
+        if heading:
+            self.add_note('No more events today', dim=True)
+            h = Gtk.Label(xalign=0, label=heading.upper()); h.get_style_context().add_class('tiny')
+            h.get_style_context().add_class('dim'); h.set_margin_top(2)
+            self.evbox.pack_start(h, False, False, 0)
+        elif not shown:
+            self.add_note('No events' if day != now.date() else 'No more events today', dim=True)
+        for e in shown:
+            self.evbox.pack_start(self.event_row(e, now), False, False, 0)
+        more = len(evs) - len(shown)
+        if more > 0:
+            m = Gtk.Label(xalign=0, label=f'{more} more event{"s" if more > 1 else ""}')
+            m.get_style_context().add_class('tiny'); m.get_style_context().add_class('dim')
+            self.evbox.pack_start(m, False, False, 0)
+        self.evbox.show_all()
+
+    def add_note(self, text, dim=False):
+        l = Gtk.Label(xalign=0, label=text)
+        l.get_style_context().add_class('small')
+        if dim:
+            l.get_style_context().add_class('dim')
+        l.set_line_wrap(True)
+        self.evbox.pack_start(l, False, False, 0)
+
+    def event_row(self, e, now):
+        eb = Gtk.EventBox(visible_window=False)
+        box = Gtk.Box(spacing=6)
+        bar = Gtk.DrawingArea()
+        bar.set_size_request(3, -1)
+        c = rgba(e.color)
+        bar.connect('draw', lambda w, cr: (rounded(cr, 0, 0, w.get_allocated_width(), w.get_allocated_height(), 1.5),
+                                           cr.set_source_rgba(c.red, c.green, c.blue, 1), cr.fill(), False)[-1])
+        box.pack_start(bar, False, False, 0)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        t = Gtk.Label(xalign=0, label=e.title); t.get_style_context().add_class('ev-title')
+        t.set_ellipsize(Pango.EllipsizeMode.END); t.set_max_width_chars(16)
+        texts.pack_start(t, False, False, 0)
+        if e.all_day:
+            when = 'All day'
+        else:
+            when = f'{e.start:%-I:%M} – {e.end:%-I:%M %p}' if e.start.date() == e.end.date() else f'{e.start:%-I:%M %p}'
+            if e.start <= now < e.end:
+                when = f'Now · until {e.end:%-I:%M %p}'
+        tl = Gtk.Label(xalign=0, label=when); tl.get_style_context().add_class('ev-time')
+        texts.pack_start(tl, False, False, 0)
+        box.pack_start(texts, True, True, 0)
+        if e.link and not e.all_day and e.start - dt.timedelta(minutes=15) <= now < e.end:
+            j = Gtk.Button(label='Join')
+            j.get_style_context().add_class('join')
+            j.set_valign(Gtk.Align.CENTER)
+            j.set_focus_on_click(False)
+            j.connect('clicked', lambda _b, u=e.link: open_uri(u))
+            box.pack_end(j, False, False, 0)
+        eb.add(box)
+        tip = [e.title, 'All day' if e.all_day else f'{e.start:%a %-d %b, %-I:%M %p} – {e.end:%-I:%M %p}']
+        if e.location:
+            tip.append(e.location[:120])
+        if e.cal:
+            tip.append(e.cal)
+        if e.link:
+            tip.append('Click to join the meeting')
+        eb.set_tooltip_text('\n'.join(tip))
+        eb.connect('button-release-event', lambda _w, ev, e=e: self.event_clicked(e, ev))
+        return eb
+
+    def event_clicked(self, e, ev):
+        if not self.clicked():
+            return False
+        if ev.button == 1 and e.link:
+            open_uri(e.link)
+            return True
+        if ev.button == 3 and e.local_id:
+            menu = Gtk.Menu()
+            mi = Gtk.MenuItem(label=f'Delete "{e.title}"')
+            mi.connect('activate', lambda _m: self.delete_local(e.local_id))
+            menu.append(mi)
+            menu.show_all()
+            menu.attach_to_widget(self, None)
+            menu.popup_at_pointer(ev)
+            return True
+        return False
+
+    def fill_month(self, today):
+        for c in self.grid.get_children():
+            c.destroy()
+        first_wd = 6   # weeks start on Sunday, as in macOS (US)
+        cal = pycal.Calendar(firstweekday=first_wd)
+        self.month.set_text(today.strftime('%B').upper())
+        for i, n in enumerate(['S', 'M', 'T', 'W', 'T', 'F', 'S']):
+            l = Gtk.Label(label=n); l.get_style_context().add_class('dow')
+            self.grid.attach(l, i, 0, 1, 1)
+        marks = self.cals.days_with_events()
+        weeks = cal.monthdatescalendar(today.year, today.month)
+        for r, week in enumerate(weeks):
+            for ci, d in enumerate(week):
+                eb = Gtk.EventBox(visible_window=False)
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+                l = Gtk.Label(label=str(d.day))
+                l.set_halign(Gtk.Align.CENTER)
+                ctx = l.get_style_context()
+                ctx.add_class('day')
+                if d.month != today.month:
+                    ctx.add_class('other')
+                if d == today:
+                    ctx.add_class('today')
+                elif d == self.picked:
+                    ctx.add_class('picked')
+                box.pack_start(l, False, False, 0)
+                dot = Gtk.DrawingArea()
+                dot.set_size_request(-1, 4)
+                if d in marks and d != today:
+                    c = rgba(marks[d])
+                    dot.connect('draw', lambda w, cr, c=c: (cr.arc(w.get_allocated_width() / 2, 2, 1.6, 0, 6.3),
+                                                            cr.set_source_rgba(c.red, c.green, c.blue, 1),
+                                                            cr.fill(), False)[-1])
+                box.pack_start(dot, False, False, 0)
+                eb.add(box)
+                eb.connect('button-release-event', lambda _w, ev, d=d: ev.button == 1 and self.clicked() and self.pick(d))
+                self.grid.attach(eb, ci, r + 1, 1, 1)
+        self.grid.show_all()
+
+    def pick(self, d):
+        """Show a day's events for a while; click it again (or today) to go back."""
+        today = dt.date.today()
+        self.picked = None if d == self.picked or d == today else d
+        if self.picked_timer:
+            GLib.source_remove(self.picked_timer)
+            self.picked_timer = 0
+        if self.picked:
+            def back():
+                self.picked_timer = 0
+                self.picked = None
+                self.refresh()
+                return False
+            self.picked_timer = GLib.timeout_add_seconds(20, back)
+        self.refresh()
+        return True
+
+    # menu and dialogs
+    def menu_items(self):
+        return [('New Event…', self.new_event), ('Add Calendar…', self.add_calendar),
+                ('Manage Calendars…', self.manage), ('Refresh', lambda: self.cals.refresh())]
+
+    def add_calendar(self):
+        d = Gtk.Dialog(title='Add Calendar', modal=False)
+        d.set_icon_name('x-office-calendar')
+        d.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Add', Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        box = d.get_content_area()
+        box.set_spacing(8)
+        for side in ('top', 'bottom', 'start', 'end'):
+            getattr(box, f'set_margin_{side}')(16)
+        info = Gtk.Label(xalign=0, wrap=True, max_width_chars=60)
+        info.set_markup(
+            'Paste the calendar\'s <b>iCal (.ics) link</b>. Your meetings then show in the widget, '
+            'refreshed every 15 minutes.\n\n'
+            '<b>Outlook / Microsoft 365 / Teams:</b> outlook.office.com › Settings › Calendar › '
+            'Shared calendars › Publish a calendar › choose "Can view all details" › copy the <i>ICS</i> link.\n'
+            '<b>Google Calendar:</b> calendar.google.com › Settings › your calendar › '
+            '"Secret address in iCal format".\n'
+            '<b>Apple iCloud:</b> Calendar › share the calendar as Public Calendar › copy the link.\n\n'
+            'Keep these links private: anyone who has one can read that calendar.')
+        box.pack_start(info, False, False, 0)
+        url = Gtk.Entry(placeholder_text='https://… .ics  or  webcal://…', activates_default=True)
+        name = Gtk.Entry(placeholder_text='Name (e.g. Work)', activates_default=True)
+        box.pack_start(url, False, False, 0)
+        box.pack_start(name, False, False, 0)
+        self.status = Gtk.Label(xalign=0)
+        box.pack_start(self.status, False, False, 0)
+        d.show_all()
+
+        def response(dlg, r):
+            if r != Gtk.ResponseType.OK:
+                dlg.destroy(); return
+            link = url.get_text().strip()
+            if not re.match(r'^(https?|webcals?)://', link):
+                self.status.set_markup('<span foreground="#FF3B30">That is not a web link.</span>')
+                return
+            self.status.set_text('Checking the link…')
+            dlg.set_response_sensitive(Gtk.ResponseType.OK, False)
+
+            def done(res):
+                dlg.set_response_sensitive(Gtk.ResponseType.OK, True)
+                if isinstance(res, Exception) or res is None:
+                    self.status.set_markup(f'<span foreground="#FF3B30">Could not load it: '
+                                           f'{GLib.markup_escape_text(str(res))}</span>')
+                    return True
+                feeds = self.cals.feeds()
+                color = CAL_COLORS[len(feeds) % len(CAL_COLORS)]
+                feeds.append(dict(url=link, name=name.get_text().strip() or f'Calendar {len(feeds) + 1}', color=color))
+                self.app.save_conf()
+                self.cals.texts[link] = res
+                self.cals.refresh(only=link)
+                dlg.destroy()
+                return True
+
+            def work():
+                try:
+                    return self.cals.fetch(link)
+                except Exception as e:
+                    return e
+            bg(work, done)
+        d.connect('response', response)
+
+    def manage(self):
+        d = Gtk.Dialog(title='Calendars')
+        d.set_icon_name('x-office-calendar')
+        d.add_buttons('Close', Gtk.ResponseType.CLOSE)
+        d.set_default_size(460, -1)
+        box = d.get_content_area()
+        for side in ('top', 'bottom', 'start', 'end'):
+            getattr(box, f'set_margin_{side}')(14)
+        box.set_spacing(6)
+        lb = Gtk.ListBox()
+        lb.set_selection_mode(Gtk.SelectionMode.NONE)
+        box.pack_start(lb, True, True, 0)
+
+        def fill():
+            for c in lb.get_children():
+                c.destroy()
+            feeds = self.cals.feeds()
+            if not feeds:
+                lb.add(Gtk.Label(label='No calendars added yet.', margin=10))
+            for c in feeds:
+                row = Gtk.Box(spacing=8, margin=6)
+                dot = Gtk.Label(); dot.set_markup(f'<span foreground="{c["color"]}">●</span>')
+                row.pack_start(dot, False, False, 0)
+                err = self.cals.errors.get(c['url'])
+                l = Gtk.Label(xalign=0)
+                l.set_markup(f'<b>{GLib.markup_escape_text(c["name"])}</b>' +
+                             (f'\n<span size="small" foreground="#FF3B30">{GLib.markup_escape_text(err)}</span>' if err else ''))
+                row.pack_start(l, True, True, 0)
+                rm = Gtk.Button.new_from_icon_name('user-trash-symbolic', Gtk.IconSize.BUTTON)
+                rm.set_tooltip_text('Remove this calendar')
+                rm.connect('clicked', lambda _b, c=c: (feeds.remove(c), self.app.save_conf(),
+                                                       self.cals.texts.pop(c['url'], None), self.cals.rebuild(), fill()))
+                row.pack_end(rm, False, False, 0)
+                lb.add(row)
+            lb.show_all()
+        fill()
+        add = Gtk.Button(label='Add Calendar…')
+        add.connect('clicked', lambda _b: (d.destroy(), self.add_calendar()))
+        box.pack_start(add, False, False, 0)
+        d.connect('response', lambda dlg, _r: dlg.destroy())
+        d.show_all()
+
+    def new_event(self):
+        d = Gtk.Dialog(title='New Event')
+        d.set_icon_name('x-office-calendar')
+        d.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Add', Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        box = d.get_content_area()
+        for side in ('top', 'bottom', 'start', 'end'):
+            getattr(box, f'set_margin_{side}')(16)
+        g = Gtk.Grid(row_spacing=8, column_spacing=10)
+        box.pack_start(g, True, True, 0)
+        title = Gtk.Entry(placeholder_text='Title', activates_default=True, hexpand=True)
+        day = self.picked or dt.date.today()
+        date = Gtk.Entry(text=day.isoformat(), activates_default=True)
+        nxt = (dt.datetime.now() + dt.timedelta(hours=1)).replace(minute=0)
+        start = Gtk.Entry(text=nxt.strftime('%H:%M'), activates_default=True, width_chars=6)
+        end = Gtk.Entry(text=(nxt + dt.timedelta(hours=1)).strftime('%H:%M'), activates_default=True, width_chars=6)
+        allday = Gtk.CheckButton(label='All day')
+        loc = Gtk.Entry(placeholder_text='Location or meeting link (optional)', activates_default=True)
+        times = Gtk.Box(spacing=6)
+        times.pack_start(start, False, False, 0); times.pack_start(Gtk.Label(label='to'), False, False, 0)
+        times.pack_start(end, False, False, 0); times.pack_start(allday, False, False, 6)
+        allday.connect('toggled', lambda b: (start.set_sensitive(not b.get_active()), end.set_sensitive(not b.get_active())))
+        for r, (lbl, w) in enumerate((('Title', title), ('Date', date), ('Time', times), ('Where', loc))):
+            g.attach(Gtk.Label(label=lbl, xalign=1), 0, r, 1, 1)
+            g.attach(w, 1, r, 1, 1)
+        msg = Gtk.Label(xalign=0)
+        box.pack_start(msg, False, False, 6)
+        d.show_all()
+
+        def response(dlg, r):
+            if r != Gtk.ResponseType.OK:
+                dlg.destroy(); return
+            try:
+                day = dt.date.fromisoformat(date.get_text().strip())
+                if allday.get_active():
+                    s = e = dt.datetime.combine(day, dt.time(0))
+                else:
+                    s = dt.datetime.combine(day, dt.time.fromisoformat(start.get_text().strip().zfill(5)))
+                    e = dt.datetime.combine(day, dt.time.fromisoformat(end.get_text().strip().zfill(5)))
+                    if e <= s:
+                        e += dt.timedelta(days=1)
+            except ValueError:
+                msg.set_markup('<span foreground="#FF3B30">Date is YYYY-MM-DD, times are HH:MM.</span>')
+                return
+            evs = load_json(EVENTS, [])
+            evs.append(dict(id=hashlib.sha1(f'{time.time()}'.encode()).hexdigest()[:12],
+                            title=title.get_text().strip(), all_day=allday.get_active(),
+                            start=s.astimezone().isoformat(), end=e.astimezone().isoformat(),
+                            location=loc.get_text().strip()))
+            save_json(EVENTS, evs)
+            self.cals.rebuild()
+            dlg.destroy()
+        d.connect('response', response)
+
+    def delete_local(self, eid):
+        save_json(EVENTS, [e for e in load_json(EVENTS, []) if e.get('id') != eid])
+        self.cals.rebuild()
+
+
+# ---------------------------------------------------------------- the app
+
+WIDGETS = [SystemWidget, CalendarWidget]
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.windows = {}
+        self.chooser = None
+        self.scan_win = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        self.hold()
+        self.conf = load_json(CONF, {})
+        self.conf.setdefault('widgets', {})
+        self.backdrop = Backdrop()
+        self.backdrop.listeners.append(lambda: [w.queue_draw() for w in self.windows.values()])
+        self.css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self.css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.apply_theme()
+        Gtk.Settings.get_default().connect('notify::gtk-theme-name', lambda *_: self.apply_theme())
+        Gdk.Screen.get_default().connect('monitors-changed', lambda *_: GLib.timeout_add(1500, self.replace_all))
+
+    def apply_theme(self):
+        self.dark = dark_mode()
+        self.css.load_from_data(THEMES[self.dark].encode() + CSS)
+        for w in self.windows.values():
+            w.theme_changed()
+        return False
+
+    def replace_all(self):
+        self.backdrop.cache.clear()
+        for w in self.windows.values():
+            w.place()
+            w.queue_draw()
+        return False
+
+    def save_conf(self):
+        save_json(CONF, self.conf)
+
+    def shown(self, name):
+        return self.conf['widgets'].get(name, {}).get('on', True)
+
+    def set_shown(self, name, on):
+        self.conf['widgets'].setdefault(name, {})['on'] = on
+        self.save_conf()
+        cls = next(c for c in WIDGETS if c.name == name)
+        if on and name not in self.windows:
+            self.windows[name] = cls(self)
+            self.windows[name].show_all()
+        elif not on and name in self.windows:
+            self.windows.pop(name).destroy()
+        if self.chooser:
+            self.chooser.sync()
+
+    def do_command_line(self, cmd):
+        args = cmd.get_arguments()[1:]
+        first_run = not self.windows
+        if first_run:
+            for cls in WIDGETS:
+                if self.shown(cls.name):
+                    self.windows[cls.name] = cls(self)
+                    self.windows[cls.name].show_all()
+        if '--quit' in args:
+            self.quit()
+        elif '--scan' in args:
+            self.storage_scan()
+        elif '--background' not in args and not (first_run and '--quiet' in args):
+            self.show_chooser()
+        return 0
+
+    def storage_scan(self):
+        if self.scan_win:
+            self.scan_win.present()
+        else:
+            self.scan_win = StorageScan(self)
+            self.scan_win.connect('destroy', lambda *_: setattr(self, 'scan_win', None))
+        return True
+
+    def show_chooser(self):
+        if self.chooser:
+            self.chooser.present()
+            return
+        self.chooser = Chooser(self)
+        self.chooser.connect('destroy', lambda *_: setattr(self, 'chooser', None))
+
+
+class Chooser(Gtk.Window):
+    """Which widgets are on the desktop."""
+
+    def __init__(self, app):
+        super().__init__(title='Widgets')
+        self.app = app
+        self.set_application(app)
+        self.set_icon_name('preferences-desktop')
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_default_size(380, -1)
+        self.set_resizable(False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        for side in ('top', 'bottom', 'start', 'end'):
+            getattr(box, f'set_margin_{side}')(18)
+        self.add(box)
+        h = Gtk.Label(xalign=0)
+        h.set_markup('<span size="large" weight="bold">Desktop Widgets</span>\n'
+                     '<span size="small">Drag a widget to move it. Right-click it for more.</span>')
+        box.pack_start(h, False, False, 0)
+        self.switches = {}
+        for cls in WIDGETS:
+            row = Gtk.Box(spacing=10)
+            l = Gtk.Label(xalign=0)
+            l.set_markup(f'<b>{cls.label}</b>\n<span size="small">' +
+                         ('Storage, memory, CPU and network speed' if cls.name == 'system'
+                          else 'Today, your next meetings and the month') + '</span>')
+            row.pack_start(l, True, True, 0)
+            sw = Gtk.Switch(valign=Gtk.Align.CENTER)
+            sw.set_active(app.shown(cls.name))
+            sw.connect('notify::active', lambda s, _p, n=cls.name: app.set_shown(n, s.get_active()))
+            row.pack_end(sw, False, False, 0)
+            box.pack_start(row, False, False, 0)
+            self.switches[cls.name] = sw
+        b = Gtk.Box(spacing=8)
+        reset = Gtk.Button(label='Put Back in the Corner')
+        reset.connect('clicked', lambda _b: self.reset())
+        b.pack_start(reset, False, False, 0)
+        scan = Gtk.Button(label='Storage Scan…')
+        scan.connect('clicked', lambda _b: app.storage_scan())
+        b.pack_end(scan, False, False, 0)
+        box.pack_start(b, False, False, 0)
+        self.show_all()
+
+    def sync(self):
+        for n, sw in self.switches.items():
+            if sw.get_active() != self.app.shown(n):
+                sw.set_active(self.app.shown(n))
+
+    def reset(self):
+        for n in self.app.conf['widgets']:
+            self.app.conf['widgets'][n].pop('x', None)
+            self.app.conf['widgets'][n].pop('y', None)
+        self.app.save_conf()
+        for w in self.app.windows.values():
+            w.place()
+
+
+if __name__ == '__main__':
+    sys.exit(App().run(sys.argv))

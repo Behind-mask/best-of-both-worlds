@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop widgets
+Comment=System and Calendar widgets on the desktop
+Exec=sh -c 'sleep 4; exec @HOME@/.local/bin/desktop-widgets --background'
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

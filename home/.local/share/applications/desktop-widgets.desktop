@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Widgets
+GenericName=Desktop Widgets
+Comment=Storage, memory, network and calendar widgets on the desktop
+Exec=@HOME@/.local/bin/desktop-widgets
+Icon=preferences-desktop
+Categories=Utility;System;
+Keywords=widget;calendar;storage;memory;ram;network;speed;disk;
+Terminal=false
