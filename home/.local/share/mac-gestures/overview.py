@@ -561,8 +561,10 @@ class Switcher(Screen):
         super().__init__(owner)
         owner.screen.force_update()
         space = owner.screen.get_active_workspace()
+        # minimized windows count too (like Windows' Alt+Tab); choosing one restores it.
+        # is_visible_on_workspace() would leave them out, so ask is_on_workspace().
         wins = [w for w in reversed(owner.screen.get_windows_stacked())
-                if owner.ordinary(w) and w.is_visible_on_workspace(space)][:12]
+                if owner.ordinary(w) and w.is_on_workspace(space)][:12]
         owner.remember(wins)
         self.index = 0
         self.grabbed = False
