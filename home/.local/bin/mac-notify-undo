@@ -5,6 +5,9 @@ rmdir ~/.config/systemd/user/xfce4-notifyd.service.d 2>/dev/null
 systemctl --user daemon-reload
 # stops the new banners; the old service starts again with the next notification
 systemctl --user stop xfce4-notifyd.service
+# cc-tray may be showing them itself: start it again without them
+for p in $(pgrep -u "$(id -u)" -f "/\.local/bin/cc-tray$"); do kill "$p"; done
+[ -n "$DISPLAY" ] && setsid "$HOME/.local/bin/cc-tray" >/dev/null 2>&1 < /dev/null &
 gsettings set org.blueman.general plugin-list "['!StatusNotifierItem', '!StatusIcon']"
 xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/general-notification -s true
 echo "Done. The old Xfce notifications are back."

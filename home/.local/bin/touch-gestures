@@ -2,10 +2,14 @@
 """Touchscreen gestures, as on a Windows 11 touch laptop (and an iPad).
 
   press and hold        right-click (a ring fills under the finger first)
-  swipe in, left edge   Task View (all windows)
-  swipe in, right edge  Control Center
-  swipe in, top edge    show the top bar
-  swipe in, bottom edge show the dock
+  swipe in, left edge   Control Center
+  swipe in, right edge  Back, as on a phone (an arrow follows the finger; slide back
+                        to the edge before lifting to cancel)
+  swipe down, top edge  show the top bar; from the right quarter: Control Center (iPad)
+  swipe up, bottom edge show the dock; keep going up a third of the screen: Task View
+  double tap            in a video player (VLC, mpv, Celluloid...): on the right side
+                        skip forward, on the left side skip back (keep tapping to skip
+                        more); in the middle it stays the player's (full screen)
   3 fingers up / down   Task View / show the desktop (same as the touchpad)
   3 fingers sideways    switch apps (keep sliding to move, lift to choose)
   4 fingers sideways    switch desktops
@@ -43,9 +47,15 @@ SLOP_TWO = 24        # ...with two fingers down (they wobble while the third com
 HOLD = 0.6           # press and hold this long: right-click
 RING_AFTER = 0.18    # the ring starts filling after this
 TWO_WAIT = 0.22      # two fingers and no third this long: it's the app's (pinch, scroll)
-EDGE = 18            # a touch starting this close to the screen edge may be an edge swipe
+EDGE = 30            # a touch starting this close to the screen edge may be an edge swipe
 EDGE_SWIPE = 45      # ...once it has come this far in
 EDGE_TIME = 0.5      # ...within this time
+BACK = 80            # right edge: lifted at least this far in goes Back
+TASK_VIEW_UP = 0.33  # bottom edge: up this share of the screen height opens Task View
+CONTROL_TOP = 0.75   # top edge: a swipe starting right of this share opens Control Center
+DOUBLE_TAP = 0.35    # a second tap within this time...
+DOUBLE_NEAR = 90     # ...and this distance of the last one is a double tap
+SEEK_SIDE = 0.4      # in a video player: taps in the left / right 40% skip back / forward
 SIDE = 70            # 3/4 finger swipes: sideways travel before it counts
 UPDOWN = 90          # ...up or down
 STEP = 120           # ...further sideways travel per app in the switcher
@@ -85,6 +95,7 @@ class Recognizer:
     def __init__(self, out):
         self.out = out
         self.touches = {}
+        self.last_tap = None     # (x, y, time) of the last tap, for double taps
         self.reset()
 
     def reset(self):
@@ -92,6 +103,7 @@ class Recognizer:
         self.fingers = 0         # most fingers down at once in this touch session
         self.edge = self.screen = self.t2 = self.fired = None
         self.kbd = None          # "letter" / "key": this session started on the touch keyboard
+        self.seek = None         # "forward" / "back": a double tap here skips in a video player
         self.mark = 0.0
 
     # -- helpers
@@ -135,7 +147,11 @@ class Recognizer:
             self.reset()
             self.screen = screen
             self.kbd = self.out.keyboard(x, y)
-            self.edge = None if self.kbd else self.edge_of(x, y)
+            last = self.last_tap
+            if (not self.kbd and last and now - last[2] < DOUBLE_TAP
+                    and math.hypot(x - last[0], y - last[1]) < DOUBLE_NEAR):
+                self.seek = self.out.seek_side(x, y)
+            self.edge = None if self.kbd or self.seek else self.edge_of(x, y)
         t = self.touches[tid] = Touch(x, y, now)
         self.fingers = max(self.fingers, len(self.touches))
         if self.kbd and not self.mode and (self.kbd == "key" or len(self.touches) > 1):
@@ -149,7 +165,7 @@ class Recognizer:
         elif len(self.touches) >= 3:
             self.decide("gesture")
         elif len(self.touches) == 2:
-            self.edge, self.t2 = None, now
+            self.edge, self.seek, self.t2 = None, None, now
             self.out.ring(None)
 
     def update(self, tid, x, y, now):
@@ -168,15 +184,36 @@ class Recognizer:
             n = len(self.touches)
             if n == 1 and self.edge:
                 inward, along = self.inward(t)
-                if inward >= EDGE_SWIPE and inward > 1.2 * abs(along):
+                if inward >= EDGE_SWIPE and inward > abs(along):
                     self.decide("edge")
-                    self.out.edge(self.edge, t.x, t.y, self.screen)
-                elif t.moved() > SLOP and inward <= abs(along):
+                    self.edge_start(t)
+                elif t.moved() > SLOP and inward <= 0.8 * abs(along):
                     self.decide("pass")      # along the edge: a scrollbar, a menu...
             elif max(u.moved() for u in self.touches.values()) > (SLOP if n == 1 else SLOP_TWO):
                 self.decide("pass")
         elif self.mode == "gesture":
             self.track()
+        elif self.mode == "edge":
+            self.edge_track(t)
+
+    def edge_start(self, t):
+        sx, sy, sw, sh = self.screen
+        if self.edge == "right":
+            self.out.back_arrow(t.y, self.inward(t)[0])     # Back comes when the finger lifts
+            return
+        if self.edge == "top" and t.x0 - sx >= CONTROL_TOP * sw:
+            self.fired = "control"
+        else:
+            self.fired = {"left": "control", "top": "topbar", "bottom": "dock"}[self.edge]
+        self.out.edge(self.fired, t.x, t.y, self.screen)
+
+    def edge_track(self, t):
+        inward = self.inward(t)[0]
+        if self.edge == "right":
+            self.out.back_arrow(t.y, inward)
+        elif self.edge == "bottom" and self.fired == "dock" and inward >= TASK_VIEW_UP * self.screen[3]:
+            self.fired = "taskview"
+            self.out.edge("taskview", t.x, t.y, self.screen)
 
     def track(self):
         dx, dy = self.mean_move()
@@ -194,10 +231,24 @@ class Recognizer:
                 self.out.step(way)
 
     def end(self, tid, now):
-        if tid not in self.touches:
+        t = self.touches.get(tid)
+        if t is None:
             return
+        tap = self.fingers == 1 and t.moved() <= SLOP and now - t.t0 < HOLD and not self.kbd
         if self.mode is None:
-            self.decide("pass")              # lifted before anything else: a tap
+            if tap and self.seek:
+                self.decide("seek")          # the second tap is ours: the player never sees it
+                self.fired = self.seek
+                self.out.seek(self.seek, t.x, t.y)
+            else:
+                self.decide("pass")          # lifted before anything else: a tap
+        if self.mode == "edge" and self.edge == "right":
+            self.out.back_arrow(None, 0)
+            if self.inward(t)[0] >= BACK:
+                self.fired = "back"
+                self.out.edge("back", t.x, t.y, self.screen)
+        if self.fingers == 1:
+            self.last_tap = (t.x, t.y, now) if tap and self.mode in ("pass", "seek") else None
         del self.touches[tid]
         if self.mode == "type" and not self.touches:
             self.out.type_end()
@@ -206,8 +257,9 @@ class Recognizer:
                 self.out.done()
             if self.mode != "pass" or LOGGING:
                 log("touch: %d finger(s) -> %s%s" % (
-                    self.fingers, self.mode, " " + self.fired if self.fired else
-                    " " + self.edge if self.mode == "edge" else ""))
+                    self.fingers, self.mode,
+                    (" " + self.edge if self.mode == "edge" else "") +
+                    (" " + self.fired if self.fired else "")))
             self.reset()
 
     def tick(self, now):
@@ -297,6 +349,10 @@ class Posture:
             log("posture: %s (accel %s)" % ("tablet" if seen else "laptop", v))
             return True
         return False
+
+    def changing(self):
+        """A new posture has been seen but has not lasted long enough yet."""
+        return self.seen != self.tablet
 
 
 # ---------------------------------------------------------------- X
@@ -492,11 +548,36 @@ class Screen:
         XT.XTestFakeMotionEvent(self.dpy, -1, int(x), int(y), 0)
         X.XFlush(self.dpy)
 
-    def right_click(self, x, y):
+    def click(self, x, y, button=1):
         XT.XTestFakeMotionEvent(self.dpy, -1, int(x), int(y), 0)
-        XT.XTestFakeButtonEvent(self.dpy, 3, 1, 0)
-        XT.XTestFakeButtonEvent(self.dpy, 3, 0, 0)
+        XT.XTestFakeButtonEvent(self.dpy, button, 1, 0)
+        XT.XTestFakeButtonEvent(self.dpy, button, 0, 0)
         X.XFlush(self.dpy)
+
+    def right_click(self, x, y):
+        self.click(x, y, 3)
+
+    def keys(self, combo):
+        """Press a combination like "alt+Right" (to the window with the keyboard focus)."""
+        codes = [X.XKeysymToKeycode(self.dpy, X.XStringToKeysym(
+            {"alt": "Alt_L", "ctrl": "Control_L", "shift": "Shift_L"}.get(k, k).encode()))
+            for k in combo.split("+")]
+        if 0 in codes:
+            return
+        for c in codes:
+            XT.XTestFakeKeyEvent(self.dpy, c, 1, 0)
+        for c in reversed(codes):
+            XT.XTestFakeKeyEvent(self.dpy, c, 0, 0)
+        X.XFlush(self.dpy)
+
+    def app_at(self, x, y):
+        """WM_CLASS class name (lower case) and (x, y, w, h) of the topmost window at x, y."""
+        for w in reversed(self.prop(self.root, "_NET_CLIENT_LIST_STACKING") or []):
+            g = self.geometry(w)
+            if g and g[0] <= x < g[0] + g[2] and g[1] <= y < g[1] + g[3]:
+                cls = (self.prop(w, "WM_CLASS") or b"").split(b"\0")
+                return (cls[1] if len(cls) > 1 else cls[0]).decode(errors="replace").lower(), g
+        return None, None
 
     # -- the touch keyboard (Onboard's window) and typing
     def prop(self, win, name, kind=None):
@@ -555,6 +636,16 @@ class Screen:
 
 
 # ---------------------------------------------------------------- doing
+# Video players a double tap skips in, and the keys that skip back / forward in each
+# (most use the arrow keys; VLC's plain arrows don't, Alt+arrow is its 10 second jump).
+PLAYERS = {"vlc": ("alt+Left", "alt+Right")}
+for _name in ("mpv", "celluloid", "io.github.celluloid_player.celluloid", "totem",
+              "org.gnome.totem", "parole", "smplayer", "haruna", "org.kde.haruna",
+              "clapper", "com.github.rafostar.clapper", "showtime", "org.gnome.showtime",
+              "dragon", "org.kde.dragonplayer", "kaffeine", "mplayer", "xplayer", "hypnotix"):
+    PLAYERS[_name] = ("Left", "Right")
+
+
 def tell_gestures(word):
     """Hand a gesture to mac-gestures (Task View, app switcher, desktops)."""
     try:
@@ -637,12 +728,15 @@ class SwipeTyping:
         return g
 
     def idle(self):
-        """Every quarter second with no finger down: keep the key map up to date."""
+        """Regularly with no finger down: keep the key map up to date. Returns True while
+        the keyboard is up (then it wants to be asked four times a second)."""
         g = self.keyboard()
         self.stable = self.stable + 1 if g and g == self.geom else 0
         self.geom = g
-        if not g or self.stable < 2 or self.busy:      # hidden, or still sliding in
-            return
+        if not g:
+            return False
+        if self.stable < 2 or self.busy:               # still sliding in, or probing
+            return True
         x, y, w, h = g
         if self.km.need_probe(w, h):
             self.busy = True
@@ -651,15 +745,20 @@ class SwipeTyping:
                 result = self.km.run_probe(w, h)
                 self.GLib.idle_add(lambda: (self.km.set_probe(*result), setattr(self, "busy", False)) and False)
             self.threading.Thread(target=probe, daemon=True).start()
-            return
+            return True
         if self.dec is None:
             self.dec = self.swipe.Decoder()
         now = time.monotonic()
-        if (not self.km.ready() or not self.letters_shown(g)) and now - self.tried > 3.0:
+        # time first: looking at the letters means reading the screen, at most every 3 s
+        # (a touch checks the letters again for itself, so every few seconds is enough here)
+        if now - self.tried > 3.0:
             self.tried = now
+            if self.km.ready() and self.letters_shown(g):
+                return True
             gray = self.gray(x, y, w, h)
             if gray and self.km.calibrate(gray, w, h):
                 log("swipe typing: keys found (%d letters)" % len(self.km.letters))
+        return True
 
     def letters_shown(self, g):
         x, y, w, h = g
@@ -819,14 +918,19 @@ def main():
             "Hide", None, None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None, None, None)
 
     def check_posture():
+        """Once a second while nothing is going on; four times a second while the posture
+        may be changing or the touch keyboard is up (so it can learn where the keys are)."""
+        busy = False
         if typing and not rec.touches:
-            typing.idle()                    # learns where the keys are while nothing is touched
+            busy = typing.idle()             # learns where the keys are while nothing is touched
         if posture.poll(time.monotonic()):
             auto_keyboard()
             keyboard_button(posture.tablet)
             if not posture.tablet:           # unfolded: put the keyboard away, like Windows
                 hide_keyboard()
-        return True
+        fast = busy or posture.changing() or rec.touches
+        GLib.timeout_add(250 if fast else 1000, check_posture)
+        return False
 
     # press-and-hold ring
     size = 64
@@ -859,6 +963,59 @@ def main():
         cr.stroke()
         return True
     ring.connect("draw", draw)
+
+    # the arrow that follows a Back swipe, and the chevrons a double tap skip shows
+    hint = Gtk.Window(type=Gtk.WindowType.POPUP)
+    hint.set_app_paintable(True)
+    if visual:
+        hint.set_visual(visual)
+    hint.set_default_size(size, size)
+    hint.realize()
+    hint.input_shape_combine_region(cairo.Region())
+    hint.kind, hint.progress, hint.timer = "back", 0.0, None
+
+    def draw_hint(_w, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        c, r = size / 2, size / 2 - 4
+        ready = hint.kind != "back" or hint.progress >= 1.0
+        cr.arc(c, c, r, 0, 2 * math.pi)
+        if ready:
+            cr.set_source_rgba(0.04, 0.52, 1.0, 0.92)       # macOS accent blue
+        else:
+            cr.set_source_rgba(0.12, 0.13, 0.15, 0.55 + 0.3 * hint.progress)
+        cr.fill()
+        cr.set_source_rgba(1, 1, 1, 0.95)
+        cr.set_line_width(4)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        way = 1 if hint.kind == "forward" else -1
+        for dx in ((0,) if hint.kind == "back" else (-7, 7)):
+            tip = c + way * 8 + dx
+            cr.move_to(tip - way * 10, c - 11)
+            cr.line_to(tip, c)
+            cr.line_to(tip - way * 10, c + 11)
+            cr.stroke()
+        return True
+    hint.connect("draw", draw_hint)
+
+    def show_hint(kind, x, y, progress=1.0, linger=None):
+        if hint.timer:
+            GLib.source_remove(hint.timer)
+            hint.timer = None
+        hint.kind, hint.progress = kind, progress
+        hint.move(int(x - size / 2), int(y - size / 2))
+        if not hint.get_visible():
+            hint.show()
+        hint.queue_draw()
+        if linger:
+            def gone():
+                hint.timer = None
+                hint.hide()
+                return False
+            hint.timer = GLib.timeout_add(linger, gone)
 
     # swipe typing on the touch keyboard
     sys.path.insert(0, os.path.expanduser("~/.local/share/touch-gestures"))
@@ -902,6 +1059,28 @@ def main():
         def right_click(self, x, y):
             scr.right_click(x, y)
 
+        def seek_side(self, x, y):
+            app, g = scr.app_at(x, y)
+            if app not in PLAYERS:
+                return None
+            share = (x - g[0]) / max(1, g[2])
+            return "back" if share < SEEK_SIDE else "forward" if share > 1 - SEEK_SIDE else None
+
+        def seek(self, way, x, y):
+            app, _g = scr.app_at(x, y)
+            if app in PLAYERS:
+                scr.keys(PLAYERS[app][way == "forward"])
+                show_hint(way, x, y, linger=450)
+
+        def back_arrow(self, y, inward):
+            if y is None:
+                if hint.kind == "back":
+                    hint.hide()
+                return
+            sx, _sy, sw, _sh = rec.screen
+            p = min(1.0, max(0.0, inward / BACK))
+            show_hint("back", sx + sw - 8 - p * (size / 2 + 6), y, p)
+
         def swipe(self, way, fingers):
             tell_gestures("touch:%s:%d" % (way, fingers))
 
@@ -911,14 +1090,18 @@ def main():
         def done(self):
             tell_gestures("touch:done")
 
-        def edge(self, side, x, y, screen):
+        def edge(self, action, x, y, screen):
             sx, sy, sw, sh = screen
-            if side == "left":
+            if action == "back":
+                # the "back" mouse button, at the finger: browsers, Files, VS Code,
+                # most apps go back a page for it
+                scr.click(min(x, sx + sw - BACK), y, 8)
+            elif action == "taskview":
                 tell_gestures("touch:taskview")
-            elif side == "right":
+            elif action == "control":
                 subprocess.Popen([os.path.join(BIN, "cc-open")], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            elif side == "top":
+            elif action == "topbar":
                 scr.pointer_to(x, sy)                        # the top bar slides in
             else:
                 scr.pointer_to(x, sy + sh - 1)               # the dock slides in
@@ -976,7 +1159,7 @@ def main():
         signal_add(GLib.PRIORITY_HIGH, sig, bye)
     touch_mode(False)
     keyboard_button(False)                   # until the posture is known
-    GLib.timeout_add(250, check_posture)
+    GLib.timeout_add(250, check_posture)     # it sets its own next time
     GLib.io_add_watch(scr.fd(), GLib.PRIORITY_HIGH, GLib.IOCondition.IN, on_x)
     on_x()
     log("watching the touchscreen")

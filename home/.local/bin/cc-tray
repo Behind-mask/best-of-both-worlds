@@ -8,7 +8,10 @@
 #     also reachable through $XDG_RUNTIME_DIR/control-center.fifo (see cc-open)
 #   - the volume popup (volume-hud, fed by volume-key through its pipe)
 #   - the blueman tray blocker (holds org.blueman.Tray)
-# Each of those scripts still works on its own if this one is not running.
+#   - the notification banners (mac-notify), touchpad gestures and Task View (mac-gestures)
+#     and the desktop widgets (desktop-widgets), each only while it is switched on
+# Each of those scripts still works on its own if this one is not running: their own
+# autostart entries start a little later and step aside when this one already has them.
 import os, stat, subprocess, sys
 import importlib.machinery, importlib.util
 import gi
@@ -192,6 +195,32 @@ def host_volume_hud():
     return load('volume_hud', os.path.join(BIN, 'volume-hud')).host()
 
 
+def autostarted(name):
+    """Is this helper switched on at login (its autostart entry there and not hidden)?"""
+    try:
+        with open(os.path.expanduser('~/.config/autostart/%s.desktop' % name)) as f:
+            return not any(l.strip().lower().replace(' ', '') == 'hidden=true' for l in f)
+    except OSError:
+        return False
+
+
+def host_gestures():
+    if not autostarted('mac-gestures'):
+        return None
+    return load('mac_gestures', os.path.join(BIN, 'mac-gestures')).host()
+
+
+def host_notifications():
+    return load('mac_notify', os.path.join(BIN, 'mac-notify')).host()
+
+
+def host_widgets(extras):
+    # a few seconds in, as their own autostart entry did: the desktop is up by then
+    extras.append(host('desktop widgets', lambda: load('desktop_widgets',
+                                                         os.path.join(BIN, 'desktop-widgets')).host()))
+    return False
+
+
 def main():
     bt = BluetoothIcon()
     wifi = WifiIcon()
@@ -199,7 +228,11 @@ def main():
     Gtk.Settings.get_default().connect('notify::gtk-theme-name', lambda *a: (wifi.update(), bt.update()))
     extras = [host('Control Center', host_control_center), host('volume popup', host_volume_hud),
               host('blueman tray blocker', lambda: load('blueman_tray_blocker',
-                                                        os.path.join(BIN, 'blueman-tray-blocker')).start())]
+                                                        os.path.join(BIN, 'blueman-tray-blocker')).start()),
+              # gestures before the widgets: Task View wants to set up Wnck first
+              host('gestures', host_gestures),
+              host('notifications', host_notifications)]
+    GLib.timeout_add_seconds(3, host_widgets, extras)
     Gtk.main()
 
 

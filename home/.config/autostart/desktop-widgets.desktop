@@ -2,6 +2,7 @@
 Type=Application
 Name=Desktop widgets
 Comment=System and Calendar widgets on the desktop
-Exec=sh -c 'sleep 4; exec @HOME@/.local/bin/desktop-widgets --background'
+# cc-tray runs the widgets itself; this later start is the fallback (it steps aside)
+Exec=sh -c 'sleep 10; exec @HOME@/.local/bin/desktop-widgets --background'
 NoDisplay=true
 X-GNOME-Autostart-enabled=true

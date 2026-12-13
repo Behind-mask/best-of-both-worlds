@@ -791,6 +791,50 @@ class Events:
             self.m.event('wifi', 'network-wireless-offline-symbolic', '#8e8e93', 'Wi-Fi disconnected', before)
 
 
+def host():
+    """For cc-tray: show the banners from inside the calling program (saves a Python +
+    GTK process). Only when the macOS-style banners are switched on (mac-notify-undo
+    removes that file) and nobody else serves notifications yet, except the stock
+    Xfce daemon, which it replaces as main() does. If the calling program ever ends,
+    the next notification starts the service again (it runs this script on its own)."""
+    if not os.path.exists(os.path.expanduser(
+            '~/.config/systemd/user/xfce4-notifyd.service.d/mac-notify.conf')):
+        return None
+    manager = Manager()
+    bus = manager.bus
+    node = Gio.DBusNodeInfo.new_for_xml(XML)
+
+    def dbus(method, args, reply='(u)'):
+        return bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                             method, args, GLib.VariantType(reply), Gio.DBusCallFlags.NONE, 3000, None).unpack()[0]
+
+    reg = bus.register_object(PATH, node.interfaces[0], manager.method, None, None)
+    got = dbus('RequestName', GLib.Variant('(su)', (BUS_NAME, 4))) in (1, 4)
+    if not got:
+        try:
+            pid = dbus('GetConnectionUnixProcessID', GLib.Variant('(s)', (BUS_NAME,)))
+            stock = os.path.basename(os.readlink('/proc/%d/exe' % pid)) == 'xfce4-notifyd'
+        except (GLib.Error, OSError):
+            stock = False
+        if stock:
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(30):
+                time.sleep(0.1)
+                if dbus('RequestName', GLib.Variant('(su)', (BUS_NAME, 4))) in (1, 4):
+                    got = True
+                    break
+    if not got:                      # a separate mac-notify (or another daemon) has it
+        bus.unregister_object(reg)
+        return None
+    try:
+        manager.events = Events(manager)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    log('ready (inside cc-tray)')
+    return manager
+
+
 def main():
     GLib.set_prgname('mac-notify')
     manager = Manager()

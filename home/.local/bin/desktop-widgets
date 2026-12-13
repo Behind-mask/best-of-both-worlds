@@ -30,30 +30,32 @@ FEED_REFRESH_S = 15 * 60
 BLUE, GREEN, ORANGE, RED, PINK, PURPLE = '#0A84FF', '#30D158', '#FF9F0A', '#FF3B30', '#FF375F', '#BF5AF2'
 CAL_COLORS = [BLUE, PURPLE, ORANGE, GREEN, PINK, '#64D2FF', '#FFD60A']
 
+# every rule starts at .dw (each of our windows has that class): other programs sharing
+# the process (cc-tray hosts this) use names like .small and .title for their own things
 CSS = b"""
 window.widget { background: transparent; }
-.widget label { color: @wfg; }
-.title { font-weight: 700; font-size: 10.5pt; }
-.dim { color: @wdim; }
-.small { font-size: 8.5pt; }
-.tiny { font-size: 7.5pt; font-weight: 600; }
-.ring-label { font-size: 8.5pt; font-weight: 600; }
-.speed { font-size: 11pt; font-weight: 700; }
-.weekday { color: #FF3B30; font-weight: 800; font-size: 9pt; letter-spacing: 1px; }
-.bigday { font-size: 34pt; font-weight: 300; }
-.month { color: #FF3B30; font-weight: 800; font-size: 8.5pt; letter-spacing: 1px; }
-.dow { font-size: 7.5pt; font-weight: 700; color: @wdim; }
-.day { font-size: 8.5pt; font-weight: 600; min-width: 20px; min-height: 18px; border-radius: 999px; }
-.day.other { color: @wfaint; }
-.day.today { background-color: #FF3B30; color: #ffffff; }
-.day.picked { background-color: @wsel; }
-.ev-title { font-weight: 700; font-size: 9pt; }
-.ev-time { font-size: 8pt; color: @wdim; }
-button.join { background-image: none; background-color: #30D158; color: #ffffff; border: none;
+.dw.widget label { color: @wfg; }
+.dw .title { font-weight: 700; font-size: 10.5pt; }
+.dw .dim { color: @wdim; }
+.dw .small { font-size: 8.5pt; }
+.dw .tiny { font-size: 7.5pt; font-weight: 600; }
+.dw .ring-label { font-size: 8.5pt; font-weight: 600; }
+.dw .speed { font-size: 11pt; font-weight: 700; }
+.dw .weekday { color: #FF3B30; font-weight: 800; font-size: 9pt; letter-spacing: 1px; }
+.dw .bigday { font-size: 34pt; font-weight: 300; }
+.dw .month { color: #FF3B30; font-weight: 800; font-size: 8.5pt; letter-spacing: 1px; }
+.dw .dow { font-size: 7.5pt; font-weight: 700; color: @wdim; }
+.dw .day { font-size: 8.5pt; font-weight: 600; min-width: 20px; min-height: 18px; border-radius: 999px; }
+.dw .day.other { color: @wfaint; }
+.dw .day.today { background-color: #FF3B30; color: #ffffff; }
+.dw .day.picked { background-color: @wsel; }
+.dw .ev-title { font-weight: 700; font-size: 9pt; }
+.dw .ev-time { font-size: 8pt; color: @wdim; }
+.dw button.join { background-image: none; background-color: #30D158; color: #ffffff; border: none;
               border-radius: 999px; padding: 0 9px; min-height: 18px; font-size: 7.5pt; font-weight: 800;
               box-shadow: none; text-shadow: none; }
-button.join label { color: #ffffff; }
-button.join:hover { background-color: #2CC250; }
+.dw button.join label { color: #ffffff; }
+.dw button.join:hover { background-color: #2CC250; }
 """
 THEMES = {
     False: '@define-color wfg #1d1d1f; @define-color wdim rgba(29,29,31,0.58); '
@@ -222,6 +224,65 @@ class Backdrop:
         return GdkPixbuf.Pixbuf.new_from_file(out)
 
 
+# ---------------------------------------------------------------- is anyone looking?
+
+class Cover:
+    """Tells the widgets when windows hide them, so they can stop updating.
+    With a compositor X never reports a window as covered, so this asks Wnck instead:
+    a widget counts as hidden when one window on the current workspace (not minimized)
+    covers all of it. Event-driven, no polling."""
+
+    def __init__(self):
+        self.listeners = []
+        self.screen = None
+        self.pending = 0
+        try:
+            gi.require_version('Wnck', '3.0')
+            from gi.repository import Wnck
+            self.Wnck = Wnck
+            self.screen = Wnck.Screen.get_default()
+        except (ValueError, ImportError, AttributeError):
+            return
+        self.screen.force_update()
+        for sig in ('window-stacking-changed', 'active-workspace-changed', 'showing-desktop-changed'):
+            self.screen.connect(sig, lambda *_: self.soon())
+        self.screen.connect('window-opened', lambda _s, w: self.watch(w))
+        for w in self.screen.get_windows():
+            self.watch(w)
+
+    def watch(self, w):
+        w.connect('geometry-changed', lambda *_: self.soon())
+        w.connect('state-changed', lambda *_: self.soon())
+        self.soon()
+
+    def soon(self):
+        # window changes come in bursts (a drag sends dozens): look once per burst
+        if not self.pending:
+            self.pending = GLib.timeout_add(300, self.notify)
+
+    def notify(self):
+        self.pending = 0
+        for fn in self.listeners:
+            fn()
+        return False
+
+    def hides(self, x, y, w, h):
+        """True when some window covers the whole rectangle."""
+        if self.screen is None or self.screen.get_showing_desktop():
+            return False
+        Wnck = self.Wnck
+        ws = self.screen.get_active_workspace()
+        for win in self.screen.get_windows_stacked():
+            if win.get_window_type() not in (Wnck.WindowType.NORMAL, Wnck.WindowType.DIALOG):
+                continue
+            if win.is_minimized() or (ws and not win.is_visible_on_workspace(ws)):
+                continue
+            wx, wy, ww, wh = win.get_geometry()
+            if wx <= x and wy <= y and wx + ww >= x + w and wy + wh >= y + h:
+                return True
+        return False
+
+
 # ---------------------------------------------------------------- the glass card
 
 class Widget(Gtk.Window):
@@ -231,9 +292,10 @@ class Widget(Gtk.Window):
     def __init__(self, app):
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         self.app = app
-        self.set_application(app)
+        app.adopt(self)
         self.set_title(f'{self.label} widget')
         self.get_style_context().add_class('widget')
+        self.get_style_context().add_class('dw')
         vis = self.get_screen().get_rgba_visual()
         if vis:
             self.set_visual(vis)
@@ -256,6 +318,11 @@ class Widget(Gtk.Window):
         self.press = None
         self.moved = False
         self.save_id = 0
+        self.glass = None          # (key, cairo surface): the card is redrawn from this
+        self.hidden = False
+        app.cover.listeners.append(self.check_cover)
+        self.connect('destroy', lambda *_: app.cover.listeners.remove(self.check_cover)
+                     if self.check_cover in app.cover.listeners else None)
 
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.body.set_margin_top(MARGIN + 14); self.body.set_margin_bottom(MARGIN + 14)
@@ -275,6 +342,19 @@ class Widget(Gtk.Window):
         if gw:
             gw.raise_()
         return self.get_mapped()
+
+    def check_cover(self):
+        """Stop updating while a window hides the card; catch up when it shows again."""
+        x, y = self.get_position()
+        w, h = self.get_size()
+        m = MARGIN
+        hidden = self.get_mapped() and self.app.cover.hides(x + m, y + m, w - 2 * m, h - 2 * m)
+        if hidden != self.hidden:
+            self.hidden = hidden
+            self.visibility_changed(not hidden)
+
+    def visibility_changed(self, shown):
+        pass
 
     # where it goes
     def default_pos(self, mon_geo, index):
@@ -323,6 +403,7 @@ class Widget(Gtk.Window):
 
     def on_configure(self, _w, ev):
         self.queue_draw()
+        self.app.cover.soon()
         if self.save_id:
             GLib.source_remove(self.save_id)
         self.save_id = GLib.timeout_add(700, self.save_pos)
@@ -337,11 +418,36 @@ class Widget(Gtk.Window):
 
     # the glass
     def on_draw(self, _w, cr):
+        """Paint the card. Every change inside it (the graph each second, say) repaints
+        the card under it too, so the card is drawn once into a surface and copied after."""
         w, h = self.get_allocated_width(), self.get_allocated_height()
+        gw = self.get_window()
+        frost = None
+        if gw:
+            mon = self.get_display().get_monitor_at_window(gw)
+            frost = self.app.backdrop.get(mon) if mon else None
+            _ok, ox, oy = gw.get_origin()
+        else:
+            ox = oy = 0
+        key = (w, h, self.app.dark, id(frost[0]) if frost else None,
+               (frost[1] - ox, frost[2] - oy) if frost else None)
+        if gw and (self.glass is None or self.glass[0] != key):
+            surf = gw.create_similar_surface(cairo.CONTENT_COLOR_ALPHA, w, h)
+            self.paint_glass(cairo.Context(surf), w, h, frost, ox, oy)
+            self.glass = (key, surf)
         cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.set_source_rgba(0, 0, 0, 0)
-        cr.paint()
+        if self.glass and self.glass[0] == key:
+            cr.set_source_surface(self.glass[1], 0, 0)
+            cr.paint()
+        else:
+            cr.set_source_rgba(0, 0, 0, 0)
+            cr.paint()
+            cr.set_operator(cairo.OPERATOR_OVER)
+            self.paint_glass(cr, w, h, frost, ox, oy)
         cr.set_operator(cairo.OPERATOR_OVER)
+        return False
+
+    def paint_glass(self, cr, w, h, frost, ox, oy):
         m = MARGIN
         cw, ch = w - 2 * m, h - 2 * m
         dark = self.app.dark
@@ -356,14 +462,8 @@ class Widget(Gtk.Window):
         rounded(cr, m, m, cw, ch, RADIUS)
         cr.clip()
         # frosted wallpaper behind the card
-        gw = self.get_window()
-        frost = None
-        if gw:
-            mon = self.get_display().get_monitor_at_window(gw)
-            frost = self.app.backdrop.get(mon) if mon else None
         if frost:
             pix, mx, my = frost
-            _ok, ox, oy = gw.get_origin()
             Gdk.cairo_set_source_pixbuf(cr, pix, mx - ox, my - oy)
             cr.paint()
             cr.set_source_rgba(*((0.11, 0.11, 0.13, 0.55) if dark else (1, 1, 1, 0.50)))
@@ -396,7 +496,6 @@ class Widget(Gtk.Window):
         rounded(cr, m - 0.5, m - 0.5, cw + 1, ch + 1, RADIUS + 0.5)
         cr.set_source_rgba(0, 0, 0, 0.12 if not dark else 0.45)
         cr.stroke()
-        return False
 
     # menu
     def popup_menu(self, ev):
@@ -433,7 +532,10 @@ class Ring(Gtk.DrawingArea):
         self.connect('draw', self.on_draw)
 
     def set(self, value, text):
-        self.value = max(0.0, min(1.0, value))
+        value = max(0.0, min(1.0, value))
+        if text == self.text and abs(value - self.value) < 0.002:
+            return                                  # nothing to see: skip the repaint
+        self.value = value
         self.text = text
         self.queue_draw()
 
@@ -479,8 +581,15 @@ class Graph(Gtk.DrawingArea):
         self.connect('draw', self.on_draw)
 
     def push(self, d, u):
+        flat = not any(self.down) and not any(self.up)
         self.down = self.down[1:] + [d]
         self.up = self.up[1:] + [u]
+        if not (flat and not d and not u):          # a flat line that stays flat looks the same
+            self.queue_draw()
+
+    def clear(self):
+        self.down = [0.0] * self.N
+        self.up = [0.0] * self.N
         self.queue_draw()
 
     def on_draw(self, w, cr):
@@ -571,8 +680,21 @@ class SystemWidget(Widget):
         psutil.cpu_percent(None)
         self.last_net = (time.monotonic(), psutil.net_io_counters())
         self.tick = 0
+        self.timer = 0
         self.update()
-        GLib.timeout_add(1000, self.update)
+        self.timer = GLib.timeout_add(1000, self.update)
+
+    def visibility_changed(self, shown):
+        """Hidden behind a window: no timer at all. Shown again: start over, all fresh."""
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+        if shown:
+            self.graph.clear()
+            self.last_net = (time.monotonic(), self.psutil.net_io_counters())
+            self.tick = 0
+            self.update()
+            self.timer = GLib.timeout_add(1000, self.update)
 
     def update(self):
         ps = self.psutil
@@ -607,14 +729,26 @@ class SystemWidget(Widget):
         return True
 
     def network_name(self):
+        """Asks NetworkManager over D-Bus (no nmcli process)."""
+        nm = 'org.freedesktop.NetworkManager'
+
+        def get(path, iface, prop):
+            return self.bus.call_sync(nm, path, 'org.freedesktop.DBus.Properties', 'Get',
+                                      GLib.Variant('(ss)', (iface, prop)), GLib.VariantType('(v)'),
+                                      Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
         try:
-            out = subprocess.run(['nmcli', '-t', '-f', 'TYPE,STATE,CONNECTION', 'device'],
-                                 capture_output=True, text=True, timeout=3).stdout
-            for line in out.splitlines():
-                typ, state, name = (line.split(':', 2) + ['', ''])[:3]
-                if state == 'connected' and typ in ('wifi', 'ethernet'):
-                    return ('Wi-Fi · ' if typ == 'wifi' else 'Ethernet · ') + name
-        except (OSError, subprocess.TimeoutExpired):
+            if not getattr(self, 'bus', None):
+                self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            for path in get('/org/freedesktop/NetworkManager', nm, 'ActiveConnections'):
+                iface = nm + '.Connection.Active'
+                if get(path, iface, 'State') != 2:          # 2: activated
+                    continue
+                typ = get(path, iface, 'Type')
+                if typ == '802-11-wireless':
+                    return 'Wi-Fi · ' + get(path, iface, 'Id')
+                if typ == '802-3-ethernet':
+                    return 'Ethernet · ' + get(path, iface, 'Id')
+        except GLib.Error:
             pass
         return 'Offline'
 
@@ -629,7 +763,8 @@ class SystemWidget(Widget):
 class StorageScan(Gtk.Window):
     def __init__(self, app):
         super().__init__(title='Storage')
-        self.set_application(app)
+        self.get_style_context().add_class('dw')
+        app.adopt(self)
         self.set_default_size(560, 620)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_icon_name('drive-harddisk')
@@ -1445,6 +1580,7 @@ class CalendarWidget(Widget):
 
     def add_calendar(self):
         d = Gtk.Dialog(title='Add Calendar', modal=False)
+        d.get_style_context().add_class('dw')
         d.set_icon_name('x-office-calendar')
         d.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Add', Gtk.ResponseType.OK)
         d.set_default_response(Gtk.ResponseType.OK)
@@ -1506,6 +1642,7 @@ class CalendarWidget(Widget):
 
     def manage(self):
         d = Gtk.Dialog(title='Calendars')
+        d.get_style_context().add_class('dw')
         d.set_icon_name('x-office-calendar')
         d.add_buttons('Close', Gtk.ResponseType.CLOSE)
         d.set_default_size(460, -1)
@@ -1548,6 +1685,7 @@ class CalendarWidget(Widget):
 
     def new_event(self):
         d = Gtk.Dialog(title='New Event')
+        d.get_style_context().add_class('dw')
         d.set_icon_name('x-office-calendar')
         d.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Add', Gtk.ResponseType.OK)
         d.set_default_response(Gtk.ResponseType.OK)
@@ -1610,18 +1748,25 @@ class CalendarWidget(Widget):
 WIDGETS = [SystemWidget, CalendarWidget]
 
 
-class App(Gtk.Application):
+class Widgets:
+    """Everything the app does. App (on its own) and HostedApp (inside cc-tray) only add the
+    kind of application object: one process can hold just one Gtk.Application, so inside
+    cc-tray (whose Control Center is one) a plain Gio.Application owns the name instead."""
+
     def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.windows = {}
         self.chooser = None
         self.scan_win = None
 
-    def do_startup(self):
-        Gtk.Application.do_startup(self)
+    def adopt(self, window):
+        if isinstance(self, Gtk.Application):
+            window.set_application(self)
+
+    def setup(self):
         self.hold()
         self.conf = load_json(CONF, {})
         self.conf.setdefault('widgets', {})
+        self.cover = Cover()
         self.backdrop = Backdrop()
         self.backdrop.listeners.append(lambda: [w.queue_draw() for w in self.windows.values()])
         self.css = Gtk.CssProvider()
@@ -1663,16 +1808,27 @@ class App(Gtk.Application):
         if self.chooser:
             self.chooser.sync()
 
-    def do_command_line(self, cmd):
+    hosted = False
+
+    def put_widgets(self):
+        for cls in WIDGETS:
+            if self.shown(cls.name) and cls.name not in self.windows:
+                self.windows[cls.name] = cls(self)
+                self.windows[cls.name].show_all()
+
+    def command_line(self, cmd):
         args = cmd.get_arguments()[1:]
         first_run = not self.windows
-        if first_run:
-            for cls in WIDGETS:
-                if self.shown(cls.name):
-                    self.windows[cls.name] = cls(self)
-                    self.windows[cls.name].show_all()
+        if first_run and '--quit' not in args:
+            self.put_widgets()
         if '--quit' in args:
-            self.quit()
+            if self.hosted:              # the program around us goes on: just take them away
+                for w in list(self.windows.values()) + [self.chooser, self.scan_win]:
+                    if w:
+                        w.destroy()
+                self.windows.clear()
+            else:
+                self.quit()
         elif '--scan' in args:
             self.storage_scan()
         elif '--background' not in args and not (first_run and '--quiet' in args):
@@ -1695,13 +1851,61 @@ class App(Gtk.Application):
         self.chooser.connect('destroy', lambda *_: setattr(self, 'chooser', None))
 
 
+class App(Widgets, Gtk.Application):
+    def __init__(self):
+        Gtk.Application.__init__(self, application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        Widgets.__init__(self)
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        self.setup()
+
+    def do_command_line(self, cmd):
+        return self.command_line(cmd)
+
+
+class HostedApp(Widgets, Gio.Application):
+    hosted = True
+
+    def __init__(self):
+        Gio.Application.__init__(self, application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        Widgets.__init__(self)
+
+    def do_startup(self):
+        Gio.Application.do_startup(self)
+        self.setup()
+
+    def do_command_line(self, cmd):
+        return self.command_line(cmd)
+
+
+def host():
+    """For cc-tray: put the widgets up from inside the calling program (saves a Python + GTK
+    process). Running desktop-widgets still works: it hands its arguments over to this one.
+    None when the widgets are switched off at login or a separate copy already runs."""
+    auto = os.path.join(GLib.get_user_config_dir(), 'autostart', 'desktop-widgets.desktop')
+    try:
+        with open(auto) as f:
+            if re.search(r'^Hidden\s*=\s*true', f.read(), re.M | re.I):
+                return None
+    except OSError:
+        return None
+    app = HostedApp()
+    app.register(None)
+    if app.get_is_remote():
+        return None
+    app.put_widgets()
+    return app
+
+
 class Chooser(Gtk.Window):
     """Which widgets are on the desktop."""
 
     def __init__(self, app):
         super().__init__(title='Widgets')
+        self.get_style_context().add_class('dw')
         self.app = app
-        self.set_application(app)
+        app.adopt(self)
         self.set_icon_name('preferences-desktop')
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_default_size(380, -1)
