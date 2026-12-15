@@ -54,6 +54,7 @@ if not dpy:
 root = X.XDefaultRootWindow(dpy)
 A = lambda n: X.XInternAtom(dpy, n, 0)
 ACTIVE, CLIENTS, STATE = A(b'_NET_ACTIVE_WINDOW'), A(b'_NET_CLIENT_LIST'), A(b'_NET_WM_STATE')
+WM_CLASS = A(b'WM_CLASS')
 FULLSCREEN, HIDDEN = A(b'_NET_WM_STATE_FULLSCREEN'), A(b'_NET_WM_STATE_HIDDEN')
 WTYPE, DESKTOP = A(b'_NET_WM_WINDOW_TYPE'), A(b'_NET_WM_WINDOW_TYPE_DESKTOP')
 PROPERTY_CHANGE = 1 << 22
@@ -83,6 +84,28 @@ def active():
 def is_fullscreen(w):
     st = prop(w, STATE) if w else []
     return FULLSCREEN in st and HIDDEN not in st
+
+
+def is_teams(w):
+    """Teams' main window and its call pop-ups (the incoming-call toast, a share view)."""
+    t, f, n, after = c_ul(), c_int(), c_ul(), c_ul()
+    data = ctypes.POINTER(c_ul)()
+    if not w or X.XGetWindowProperty(dpy, w, WM_CLASS, 0, 256, 0, 31, ctypes.byref(t), ctypes.byref(f),
+                                     ctypes.byref(n), ctypes.byref(after), ctypes.byref(data)) != 0 or not data:
+        return False
+    text = ctypes.string_at(ctypes.cast(data, c_vp).value, n.value)
+    X.XFree(data)
+    return b'teams_for_linux' in text.lower()
+
+
+def fullscreen_window(w):
+    """The full-screen window the bars are hidden behind. When a Teams pop-up has the focus, that is
+    the full-screen Teams window beside it (the call or share view), not the pop-up itself."""
+    if is_fullscreen(w):
+        return w
+    if is_teams(w):
+        return next((t for t in prop(root, CLIENTS) if is_teams(t) and is_fullscreen(t)), 0)
+    return 0
 
 
 def pointer():
@@ -159,7 +182,8 @@ while True:
         time.sleep(0.1)
         continue
 
-    if is_fullscreen(w):
+    fs = fullscreen_window(w)
+    if fs:
         x, y, buttons = pointer()
         mx, my, mw, mh = monitor_at(x, y)
         at_edge = mx <= x < mx + mw and (y < my + EDGE or y >= my + mh - EDGE)
@@ -169,7 +193,7 @@ while True:
                 desk = desktop_window()
                 if desk:
                     activate(desk)
-                    parked = (w, (mx, my, mw, mh), desk)
+                    parked = (fs, (mx, my, mw, mh), desk)
                 since = None
         else:
             since = None
