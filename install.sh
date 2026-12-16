@@ -127,7 +127,7 @@ install_dock() {
   fi
 }
 
-build_gtk_addons() {  # small add-ons: clipboard card look, menu Uninstall option
+build_gtk_addons() {  # small add-ons: clipboard card look, menu Uninstall option, terminal keys
   if [ -z "$SKIP_SYSTEM" ] && ! pkg-config --exists gtk+-3.0 2>/dev/null; then
     sudo apt-get install -y gcc pkgconf libgtk-3-dev >/dev/null || true
   fi
@@ -140,6 +140,10 @@ build_gtk_addons() {  # small add-ons: clipboard card look, menu Uninstall optio
   gcc -shared -fPIC -O2 -o "$STATE/menu-uninstall.so" "$SRC/menu-uninstall/menu-uninstall.c" \
       $(pkg-config --cflags --libs gtk+-3.0 2>/dev/null) 2>/dev/null ||
     warn "could not build the menu's Uninstall option"
+  # Ctrl+C / Ctrl+V copy and paste in Lite Terminal (see terminal-keys/).
+  gcc -shared -fPIC -O2 -Wl,-z,nodelete -o "$STATE/terminal-keys.so" \
+      "$SRC/terminal-keys/terminal-keys.c" -ldl 2>/dev/null ||
+    warn "could not build the terminal's Ctrl+C / Ctrl+V; it keeps Ctrl+Shift+C / V"
 }
 
 # Remember what was there before, once, so uninstall can put it back.
@@ -183,9 +187,12 @@ install_files() {
   remember $rel
   put "$SRC/wallpaper/cassie-boca-gFyy2Po7T-k-unsplash.jpg" "$HOME/$rel"
   chmod +x "$HOME"/.local/bin/* "$HOME/.local/share/mac-gestures/setup.sh" 2>/dev/null
-  # Without the menu add-on, don't ask apps to load it.
-  [ -f "$STATE/menu-uninstall.so" ] ||
-    sed -i "s|:$STATE/menu-uninstall.so||" "$STATE/pending/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml"
+  # Don't ask apps to load an add-on that did not build.
+  local so
+  for so in menu-uninstall.so terminal-keys.so; do
+    [ -f "$STATE/$so" ] ||
+      sed -i "s|:$STATE/$so||" "$STATE/pending/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml"
+  done
 }
 
 write_helpers() {
