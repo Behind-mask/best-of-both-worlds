@@ -5,6 +5,7 @@
 #   Calendar: today's date, your next meetings (with a Join button for Teams/Zoom/Meet links)
 #             and the month. Shows calendars you subscribe to by their iCal (.ics) link, plus
 #             events you add yourself.
+#             Reminds you 10 minutes before a meeting and when it starts.
 # Drag a widget to move it. Right-click for its menu. Run `desktop-widgets` again (or "Widgets"
 # in the menu) to choose which widgets are shown. One process hosts every widget.
 import calendar as pycal
@@ -1358,6 +1359,88 @@ class Calendars:
         return days
 
 
+# ---------------------------------------------------------------- Reminders
+
+REMIND_BEFORE = dt.timedelta(minutes=10)
+REMIND_LATE = dt.timedelta(minutes=5)     # still say "starting now" this long after (e.g. after sleep)
+CHIME = '/usr/share/sounds/freedesktop/stereo/message-new-instant.oga'
+NOTIFY = ('org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications')
+
+
+class Reminders:
+    """A banner 10 minutes before each timed event and another when it starts, staying until
+    dismissed. Clicking it (or Join) opens the meeting."""
+
+    def __init__(self):
+        self.sent = set()
+        self.ids = {}       # event -> its banner, so "starting now" replaces "in 10 minutes"
+        self.links = {}     # banner -> meeting link
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.sub = self.bus.signal_subscribe(NOTIFY[0], NOTIFY[2], 'ActionInvoked', NOTIFY[1],
+                                             None, Gio.DBusSignalFlags.NONE, self.clicked)
+
+    def close(self):
+        self.bus.signal_unsubscribe(self.sub)
+
+    def due(self, events, now):
+        """The reminders to show now, each only once: (event, its key, the text)."""
+        out = []
+        for e in events:
+            if e.all_day or not e.start - REMIND_BEFORE <= now < e.start + REMIND_LATE:
+                continue
+            key = (e.cal, e.title, e.start)
+            started = now >= e.start
+            if (key, started) in self.sent:
+                continue
+            self.sent.add((key, started))
+            if started:
+                text = 'Starting now'
+            else:
+                mins = -int((now - e.start).total_seconds() // 60)     # rounded up
+                text = f'In {mins} minute{"s" if mins != 1 else ""}'
+            out.append((e, key, f'{text} \u00b7 {e.start:%-I:%M %p}'))
+        return out
+
+    def check(self, events, now):
+        due = self.due(events, now)
+        for e, key, text in due:
+            if e.location and not e.location.startswith('http'):
+                text += '\n' + e.location[:80]
+            actions = ['default', 'Join', 'join', 'Join'] if e.link else []
+            try:
+                nid = self.bus.call_sync(
+                    *NOTIFY, 'Notify', GLib.Variant('(susssasa{sv}i)', (
+                        'Calendar', self.ids.get(key, 0), 'x-office-calendar', e.title,
+                        GLib.markup_escape_text(text), actions, {}, 0)),
+                    None, Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
+            except GLib.Error as err:
+                log(f'reminder failed: {err.message}')
+                continue
+            self.ids[key] = nid
+            self.links[nid] = e.link
+        if due:
+            self.chime()
+
+    def chime(self):
+        try:
+            r = self.bus.call_sync('org.xfce.Xfconf', '/org/xfce/Xfconf', 'org.xfce.Xfconf', 'GetProperty',
+                                   GLib.Variant('(ss)', ('xfce4-notifyd', '/do-not-disturb')),
+                                   None, Gio.DBusCallFlags.NONE, 500, None)
+            if r.unpack()[0]:
+                return
+        except GLib.Error:
+            pass                                      # never set: not on
+        try:
+            subprocess.Popen(['paplay', CHIME], stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+    def clicked(self, _bus, _sender, _path, _iface, _signal, params):
+        nid, _action = params.unpack()
+        if self.links.get(nid):
+            open_uri(self.links[nid])
+
+
 # ---------------------------------------------------------------- Calendar widget
 
 class CalendarWidget(Widget):
@@ -1395,10 +1478,14 @@ class CalendarWidget(Widget):
         self.cals.rebuild()
         self.cals.refresh()
         self.last_minute = None
-        GLib.timeout_add_seconds(20, self.tick)
+        self.reminders = Reminders()
+        timer = GLib.timeout_add_seconds(20, self.tick)
+        # a hidden widget stops reminding (and a new one does not remind twice)
+        self.connect('destroy', lambda *_: (GLib.source_remove(timer), self.reminders.close()))
 
     def tick(self):
         now = dt.datetime.now()
+        self.reminders.check(self.cals.events, now.astimezone())
         if self.last_minute != (now.date(), now.hour, now.minute):
             self.refresh()
         return True
