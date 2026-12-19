@@ -221,7 +221,52 @@ def host_widgets(extras):
     return False
 
 
+def guard_a11y_bus():
+    """An admin tool opened with your password (pkexec) runs as root and starts its own
+    accessibility bus, writing that bus's address onto the display (AT_SPI_BUS). Apps started
+    after that read it, cannot connect, and the top bar's tray crashes on it, again and again
+    ("Status Tray Plugin unexpectedly left the panel"). Remove any address that is not ours:
+    apps then ask D-Bus for the right one."""
+    import ctypes
+    try:
+        X = ctypes.cdll.LoadLibrary('libX11.so.6')
+    except OSError:
+        return
+    vp, ul = ctypes.c_void_p, ctypes.c_ulong
+    X.XOpenDisplay.restype = vp
+    X.XDefaultRootWindow.restype = ul; X.XDefaultRootWindow.argtypes = [vp]
+    X.XInternAtom.restype = ul; X.XInternAtom.argtypes = [vp, ctypes.c_char_p, ctypes.c_int]
+    X.XGetWindowProperty.argtypes = [vp, ul, ul, ctypes.c_long, ctypes.c_long, ctypes.c_int, ul,
+                                     ctypes.POINTER(ul), ctypes.POINTER(ctypes.c_int),
+                                     ctypes.POINTER(ul), ctypes.POINTER(ul), ctypes.POINTER(vp)]
+    X.XDeleteProperty.argtypes = [vp, ul, ul]
+    X.XFlush.argtypes = [vp]
+    X.XFree.argtypes = [vp]
+    dpy = X.XOpenDisplay(None)
+    if not dpy:
+        return
+    root = X.XDefaultRootWindow(dpy)
+    atom = X.XInternAtom(dpy, b'AT_SPI_BUS', 0)
+    mine = b'/run/user/%d/' % os.getuid()
+
+    def check():
+        t, f, n, left, data = ul(), ctypes.c_int(), ul(), ul(), vp()
+        if X.XGetWindowProperty(dpy, root, atom, 0, 1024, 0, 0, ctypes.byref(t), ctypes.byref(f),
+                                ctypes.byref(n), ctypes.byref(left), ctypes.byref(data)) == 0 \
+                and data.value:
+            value = ctypes.string_at(data.value, n.value)
+            X.XFree(data)
+            if mine not in value:
+                X.XDeleteProperty(dpy, root, atom)
+                X.XFlush(dpy)
+        return True
+
+    check()
+    GLib.timeout_add_seconds(2, check)
+
+
 def main():
+    guard_a11y_bus()
     bt = BluetoothIcon()
     wifi = WifiIcon()
     # redraw icons in the right color when light/dark mode changes

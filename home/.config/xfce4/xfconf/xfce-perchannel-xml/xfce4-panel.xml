@@ -5,6 +5,8 @@
   <property name="panels" type="array">
     <value type="int" value="1"/>
     <value type="int" value="2"/>
+    <value type="int" value="3"/>
+    <value type="int" value="4"/>
     <property name="panel-1" type="empty">
       <property name="position" type="string" value="p=6;x=0;y=0"/>
       <property name="length" type="double" value="100"/>
@@ -55,7 +57,6 @@
         <value type="int" value="23"/>
       </property>
     </property>
-    <value type="int" value="3"/>
     <property name="panel-3" type="empty">
       <property name="autohide-behavior" type="uint" value="2"/>
       <property name="background-rgba" type="array">
@@ -84,7 +85,6 @@
       </property>
       <property name="output-name" type="string" value="HDMI-1"/>
     </property>
-    <value type="int" value="4"/>
     <property name="panel-4" type="empty">
       <property name="autohide-behavior" type="uint" value="1"/>
       <property name="background-rgba" type="array">

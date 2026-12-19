@@ -165,6 +165,22 @@ put() {  # source destination
 
 install_files() {
   say "Backing up your settings and copying the new ones"
+  # Xfce's settings service rejects a file whose array values come after its child settings,
+  # then saves what it managed to read: a bad panel file would leave you with an empty panel.
+  python3 - "$SRC"/home/.config/xfce4/xfconf/xfce-perchannel-xml/*.xml <<'PY' ||
+import sys, xml.etree.ElementTree as ET
+def ok(e):
+    seen = False
+    for c in e:
+        if c.tag == 'property': seen = True
+        elif c.tag == 'value' and seen: return False
+        if not ok(c): return False
+    return True
+bad = [p for p in sys.argv[1:] if not ok(ET.parse(p).getroot())]
+for p in bad: print('Xfce would reject ' + p, file=sys.stderr)
+sys.exit(1 if bad else 0)
+PY
+    die "A settings file in this copy is broken; your settings were not changed."
   mkdir -p "$STATE/pending"
   local f rel
   while IFS= read -r -d '' f; do
@@ -180,6 +196,13 @@ install_files() {
       # Xfce rewrites these while running, so they are swapped in at the next login.
       .config/xfce4/*) put "$f" "$STATE/pending/$rel" ;;
       *) put "$f" "$HOME/$rel" ;;
+    esac
+    # On a reinstall, keep the apps you pinned to the dock.
+    case $rel in
+      .config/xfce4/panel/docklike-*.rc)
+        local pins
+        pins=$(grep -m1 '^pinned=' "$HOME/$rel" 2>/dev/null) &&
+          sed -i "s|^pinned=.*|$(printf %s "$pins" | sed 's|[\&|]|\\&|g')|" "$STATE/pending/$rel" ;;
     esac
   done < <(find "$SRC/home" -type f -print0)
 
@@ -202,6 +225,9 @@ write_helpers() {
   cat >"$STATE/apply.sh" <<'EOF'
 #!/bin/sh
 S="$HOME/.local/share/bobw"
+# The login screen leaves its own accessibility bus address on the display; apps that read
+# it cannot connect, and the top bar's tray crashes on it. Without it they ask D-Bus instead.
+xprop -root -remove AT_SPI_BUS 2>/dev/null
 [ -d "$S/pending" ] || exit 0
 [ -n "$BOBW_SKIP_SYSTEM" ] || pkill -u "$(id -u)" -x xfconfd 2>/dev/null
 cp -a "$S/pending/." "$HOME/" || exit 1
