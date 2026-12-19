@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-# Keeps Teams (the teams-for-linux Flatpak) out of full screen, where it covers the top bar and dock.
+# Makes Teams (the teams-for-linux Flatpak) windows behave as on Windows and Mac.
 # - At every login, before Teams is opened: Teams opens maximized, not in full screen (it
 #   remembers full screen, for example after a full-screen screen share), and its small
 #   "you are sharing" preview window is turned off. The preview shows your screen, so in full
 #   screen it shows itself over and over and the screen looks broken.
-# - Then it keeps running: whenever a Teams window goes full screen during the session (a screen
-#   share does it, and so can the call pop-up), it is put back to maximized at once.
+# - Then it keeps running. Full screen is yours to choose, as on Windows and Mac: F11 (or Teams'
+#   own Full screen) puts the main window in full screen and F11 or Esc takes it out; the top bar
+#   and dock still slide in at the screen edges (fullscreen-edges). Only Teams' pop-ups (the
+#   call pop-up and the small on-top call window) are put back at once when they go full screen,
+#   since they have no way out of it.
 # - The incoming-call pop-up ("IncomingCallToast") comes without a window frame, so it has no
 #   title bar and no close button. The window manager only reads that when a window is mapped,
 #   so it is given a frame by mapping it again once with decorations on.
+# - The small call window ("Meeting compact view") stays on top of everything. Maximized (a
+#   double-click on its title bar does it) it covers the whole screen, and maximized windows
+#   lose their title bar here, so it can no longer be closed or moved. Whenever an on-top Teams
+#   window is maximized, it is put back to its small size at once.
 # It sleeps until X reports a change, so it uses no CPU while Teams is quiet.
 import ctypes, json, os, select
 
@@ -84,6 +91,8 @@ if not dpy:
 root = X.XDefaultRootWindow(dpy)
 A = lambda n: X.XInternAtom(dpy, n, 0)
 CLIENTS, STATE, FULLSCREEN = A(b'_NET_CLIENT_LIST'), A(b'_NET_WM_STATE'), A(b'_NET_WM_STATE_FULLSCREEN')
+ABOVE = A(b'_NET_WM_STATE_ABOVE')
+MAX_H, MAX_V = A(b'_NET_WM_STATE_MAXIMIZED_HORZ'), A(b'_NET_WM_STATE_MAXIMIZED_VERT')
 WM_CLASS, XA_STRING = A(b'WM_CLASS'), 31
 WM_NAME, MOTIF = A(b'WM_NAME'), A(b'_MOTIF_WM_HINTS')
 CALL_POPUP = b'IncomingCallToast'
@@ -123,11 +132,15 @@ class ClientMessage(ctypes.Structure):
                 ('window', c_ul), ('message_type', c_ul), ('format', c_int), ('l', c_long * 5)]
 
 
-def leave_fullscreen(w):
-    # Ask the window manager, as a pager does: _NET_WM_STATE, remove (0), fullscreen.
-    e = ClientMessage(type=33, send_event=1, display=dpy, window=w, message_type=A(b'_NET_WM_STATE'), format=32)
-    e.l[0], e.l[1], e.l[2] = 0, FULLSCREEN, 0
+def remove_state(w, a, b=0):
+    # Ask the window manager, as a pager does: _NET_WM_STATE, remove (0), one or two states.
+    e = ClientMessage(type=33, send_event=1, display=dpy, window=w, message_type=STATE, format=32)
+    e.l[0], e.l[1], e.l[2] = 0, a, b
     X.XSendEvent(dpy, root, 0, (1 << 19) | (1 << 20), ctypes.byref(e))
+
+
+def leave_fullscreen(w):
+    remove_state(w, FULLSCREEN)
 
 
 def name(w):
@@ -164,8 +177,12 @@ def check():
     for w in atoms(root, CLIENTS):
         if is_teams(w):
             X.XSelectInput(dpy, w, PROPERTY_CHANGE)     # hear about its state changes (full screen on or off)
-            if FULLSCREEN in atoms(w, STATE):
+            state = atoms(w, STATE)
+            popup = ABOVE in state or name(w) == CALL_POPUP
+            if FULLSCREEN in state and popup:
                 leave_fullscreen(w)
+            if ABOVE in state and (MAX_H in state or MAX_V in state):
+                remove_state(w, MAX_H, MAX_V)   # the on-top call window back to its own size
             if name(w) == CALL_POPUP:
                 frame_call_popup(w)
     X.XFlush(dpy)
