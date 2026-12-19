@@ -1,0 +1,21 @@
+#!/bin/sh
+# Links from Flatpak apps (Teams) open on the screen you are looking at.
+# Flatpak apps open links through the desktop portal, a background service shared by every
+# session of your user. It keeps the screen of the session that started it: when Chrome Remote
+# Desktop (its own invisible screen, :20) started it before you logged in at the computer, links
+# from Teams kept opening a browser there, where you could not see it.
+# At each login this tells the background services which screen is ours and, when a portal is
+# on another screen, restarts it so it moves to this one. Run once; it does nothing else.
+[ -n "$DISPLAY" ] || exit 0
+
+# Services started from now on (D-Bus and systemd user services) get this session's screen.
+dbus-update-activation-environment --systemd DISPLAY XAUTHORITY 2>/dev/null
+
+for unit in $(systemctl --user list-units --state=running --plain --no-legend 'xdg-desktop-portal*.service' | awk '{print $1}'); do
+  pid=$(systemctl --user show -p MainPID --value "$unit")
+  [ "$pid" -gt 0 ] 2>/dev/null || continue
+  their=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^DISPLAY=//p')
+  if [ "$their" != "$DISPLAY" ]; then
+    systemctl --user restart "$unit"
+  fi
+done

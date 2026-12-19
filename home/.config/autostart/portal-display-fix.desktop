@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Links open on this screen
+Comment=Links from Teams and other Flatpak apps open in a browser on this screen, not on a remote desktop's hidden one
+Exec=@HOME@/.local/bin/portal-display-fix
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
