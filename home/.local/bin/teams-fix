@@ -16,8 +16,13 @@
 #   double-click on its title bar does it) it covers the whole screen, and maximized windows
 #   lose their title bar here, so it can no longer be closed or moved. Whenever an on-top Teams
 #   window is maximized, it is put back to its small size at once.
+# - The main window can end up neither maximized nor full screen yet still without its title bar
+#   (Xfwm keeps the frame it gives maximized windows here), so it has no close, minimize or
+#   maximize button anywhere: the top bar only shows those for maximized windows. When that lasts
+#   over a second, the window is maximized and put back once, which makes Xfwm draw the title bar
+#   again (at most once every 10 seconds per window, so it can never loop).
 # It sleeps until X reports a change, so it uses no CPU while Teams is quiet.
-import ctypes, json, os, select
+import ctypes, json, os, select, time
 
 DIR = os.path.expanduser('~/.var/app/com.github.IsmaelMartinez.teams_for_linux/config/teams-for-linux')
 
@@ -95,6 +100,7 @@ ABOVE = A(b'_NET_WM_STATE_ABOVE')
 MAX_H, MAX_V = A(b'_NET_WM_STATE_MAXIMIZED_HORZ'), A(b'_NET_WM_STATE_MAXIMIZED_VERT')
 WM_CLASS, XA_STRING = A(b'WM_CLASS'), 31
 WM_NAME, MOTIF = A(b'WM_NAME'), A(b'_MOTIF_WM_HINTS')
+EXTENTS, HIDDEN = A(b'_NET_FRAME_EXTENTS'), A(b'_NET_WM_STATE_HIDDEN')
 CALL_POPUP = b'IncomingCallToast'
 PROPERTY_CHANGE = 1 << 22
 TEAMS = b'teams_for_linux'          # in the WM_CLASS of the main window and of the call pop-up
@@ -132,11 +138,15 @@ class ClientMessage(ctypes.Structure):
                 ('window', c_ul), ('message_type', c_ul), ('format', c_int), ('l', c_long * 5)]
 
 
-def remove_state(w, a, b=0):
-    # Ask the window manager, as a pager does: _NET_WM_STATE, remove (0), one or two states.
+def change_state(w, action, a, b=0):
+    # Ask the window manager, as a pager does: _NET_WM_STATE, remove (0) or add (1), one or two states.
     e = ClientMessage(type=33, send_event=1, display=dpy, window=w, message_type=STATE, format=32)
-    e.l[0], e.l[1], e.l[2] = 0, a, b
+    e.l[0], e.l[1], e.l[2] = action, a, b
     X.XSendEvent(dpy, root, 0, (1 << 19) | (1 << 20), ctypes.byref(e))
+
+
+def remove_state(w, a, b=0):
+    change_state(w, 0, a, b)
 
 
 def leave_fullscreen(w):
@@ -167,6 +177,33 @@ def frame_call_popup(w):
     X.XMapWindow(dpy, w)
 
 
+# ---- The main window left without a title bar while it is not maximized ----
+STUCK_WAIT, RETRY_GAP = 1.0, 10.0
+stuck_due = {}                       # window without a title bar: when to put it right
+refreshed = {}                       # window: when it was last maximized and put back
+
+
+def wants_frame(w):
+    hints = atoms(w, MOTIF)
+    return not (len(hints) >= 3 and hints[0] & 2 and hints[2] == 0)   # the app did not ask for none
+
+
+def no_title_bar(w, state):
+    if FULLSCREEN in state or MAX_H in state or MAX_V in state or HIDDEN in state:
+        return False                 # maximized and full-screen windows have none here on purpose
+    ext = atoms(w, EXTENTS)
+    return len(ext) == 4 and ext[2] == 0 and wants_frame(w)
+
+
+def refresh_frame(w):
+    refreshed[w] = time.monotonic()
+    change_state(w, 1, MAX_H, MAX_V)
+    X.XFlush(dpy)
+    time.sleep(0.3)                  # let Xfwm maximize it before putting it back
+    remove_state(w, MAX_H, MAX_V)
+    X.XFlush(dpy)
+
+
 def drain():
     ev = (c_long * 32)()
     while X.XPending(dpy):
@@ -174,7 +211,8 @@ def drain():
 
 
 def check():
-    for w in atoms(root, CLIENTS):
+    clients = atoms(root, CLIENTS)
+    for w in clients:
         if is_teams(w):
             X.XSelectInput(dpy, w, PROPERTY_CHANGE)     # hear about its state changes (full screen on or off)
             state = atoms(w, STATE)
@@ -185,6 +223,17 @@ def check():
                 remove_state(w, MAX_H, MAX_V)   # the on-top call window back to its own size
             if name(w) == CALL_POPUP:
                 frame_call_popup(w)
+            elif not popup and no_title_bar(w, state):
+                now = time.monotonic()
+                due = stuck_due.setdefault(w, max(now + STUCK_WAIT, refreshed.get(w, -RETRY_GAP) + RETRY_GAP))
+                if now >= due:
+                    del stuck_due[w]
+                    refresh_frame(w)
+            else:
+                stuck_due.pop(w, None)
+    for w in list(stuck_due):        # closed windows
+        if w not in clients:
+            del stuck_due[w]
     X.XFlush(dpy)
 
 
@@ -192,6 +241,8 @@ X.XSelectInput(dpy, root, PROPERTY_CHANGE)              # new windows and focus 
 fd = X.XConnectionNumber(dpy)
 check()
 while True:
-    select.select([fd], [], [])
+    # A window seen without a title bar is looked at again when it is due.
+    wait = max(0.05, min(stuck_due.values()) - time.monotonic()) if stuck_due else None
+    select.select([fd], [], [], wait)
     drain()
     check()
