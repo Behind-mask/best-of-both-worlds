@@ -7,6 +7,10 @@ the way it is now. The screen only turns while the lid is open and the laptop sc
 the only one on (with a monitor attached the screens would no longer line up).
 touch-to-laptop maps the touchscreen to the turned screen again by itself.
 
+App windows keep their place: the window manager squeezes windows into a portrait screen,
+so where each one was is remembered for each screen shape and put back when the screen
+turns back to that shape (a window you moved in between is moved back too).
+
   auto-rotate                 run (autostarted at login)
   auto-rotate --toggle-lock   lock / unlock; prints "locked" or "unlocked"
   auto-rotate --status        prints "locked" or "unlocked"
@@ -20,6 +24,57 @@ BUILTIN = ("eDP", "LVDS", "DSI")
 LIDS = glob.glob("/proc/acpi/button/lid/*/state")
 LOG = os.path.expanduser("~/.cache/auto-rotate.log")
 CHECK = 3          # seconds between checks that the screen still matches the sensor
+SETTLE = 1200      # ms after a turn before windows are put back (the WM moves them first)
+windows = None     # Windows, once the main loop runs
+
+
+class Windows:
+    """Where app windows were, for each screen shape (1920x1080, 1080x1920...)."""
+
+    def __init__(self):
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Wnck", "3.0")
+        from gi.repository import Gtk, Wnck      # importing Gtk opens the display
+        self.Wnck = Wnck
+        self.screen = Wnck.Screen.get_default()
+        self.saved = {}
+
+    def movable(self):
+        W = self.Wnck.WindowType
+        self.screen.force_update()
+        for w in self.screen.get_windows():
+            if w.get_window_type() not in (W.NORMAL, W.DIALOG, W.UTILITY):
+                continue                         # desktop, dock, widgets: they place themselves
+            if w.is_maximized_horizontally() or w.is_maximized_vertically() or w.is_fullscreen():
+                continue                         # the window manager sizes those to the screen
+            yield w
+
+    def remember(self, shape):
+        self.saved[shape] = {w.get_xid(): tuple(w.get_geometry()) for w in self.movable()}
+
+    def restore(self, shape):
+        saved = self.saved.get(shape, {})
+        M = self.Wnck.WindowMoveResizeMask
+        mask = M.X | M.Y | M.WIDTH | M.HEIGHT
+        n = 0
+        for w in self.movable():
+            g = saved.get(w.get_xid())
+            if g and tuple(w.get_geometry()) != g:
+                w.set_geometry(self.Wnck.WindowGravity.NORTHWEST, mask, *g)
+                n += 1
+        if n:
+            log("put %d window(s) back for %s" % (n, shape))
+        return False
+
+
+def shape(out, turn=None):
+    """The screen's size from `xrandr --current`, as it is or after turning to `turn`."""
+    m = re.search(r"current (\d+) x (\d+)", out)
+    if not m:
+        return None
+    w, h = int(m.group(1)), int(m.group(2))
+    return "%dx%d" % ((h, w) if turn else (w, h))
 
 
 def log(msg):
@@ -69,13 +124,33 @@ def rotate(orientation):
     if len(on) != 1 or not builtin or builtin[0][1] == want:
         return
     log("%s: turning %s from %s to %s" % (orientation, builtin[0][0], builtin[0][1], want))
+    upright = ("normal", "inverted")
+    before = shape(out)
+    after = shape(out, (builtin[0][1] in upright) != (want in upright))
+    if windows and before:
+        try:
+            windows.remember(before)
+        except Exception as e:      # never let this stop the screen turning
+            log("could not note the windows: %r" % e)
     try:
         r = subprocess.run(["xrandr", "--output", builtin[0][0], "--rotate", want],
                            capture_output=True, text=True, timeout=10)
         if r.returncode:
             log("xrandr failed: " + r.stderr.strip())
+            return
     except (OSError, subprocess.SubprocessError) as e:
         log("xrandr failed: %r" % e)
+        return
+    if windows and after and after != before:
+        from gi.repository import GLib
+
+        def back():
+            try:
+                windows.restore(after)
+            except Exception as e:
+                log("could not put the windows back: %r" % e)
+            return False
+        GLib.timeout_add(SETTLE, back)
 
 
 def main():
@@ -86,6 +161,11 @@ def main():
         return
     import gi
     from gi.repository import Gio, GLib
+    global windows
+    try:
+        windows = Windows()
+    except Exception as e:
+        log("windows will not be put back: %r" % e)
 
     state = {"sensor": None, "pending": None}
 

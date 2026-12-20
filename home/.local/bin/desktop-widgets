@@ -365,11 +365,34 @@ class Widget(Gtk.Window):
         return x, y
 
     def place(self):
+        """Put the card where it was last left on a screen of this shape. Each shape
+        (landscape, portrait, with a monitor...) keeps its own spot, so turning the screen
+        and back brings the card back where it was."""
         conf = self.app.conf['widgets'].get(self.name, {})
         disp = Gdk.Display.get_default()
         mon = disp.get_primary_monitor() or disp.get_monitor(0)
         geo = mon.get_geometry()
-        x, y = conf.get('x'), conf.get('y')
+        key = self.app.layout()
+        at = conf.get('at', {})
+        x = y = None
+        if key in at:
+            x, y = at[key]
+        elif at:                  # a new shape: same distance from the nearest edges
+            ox, oy, ow, oh = 0, 0, 0, 0
+            for k, (px, py) in at.items():
+                try:
+                    ow, oh = (int(n) for n in k.split(' ')[0].split('x'))
+                except ValueError:
+                    continue
+                ox, oy = px, py
+                break
+            if ow:
+                sw, sh = self.app.screen_size()
+                cw, ch = self.size
+                x = ox if ox + cw / 2 < ow / 2 else sw - (ow - ox)
+                y = oy if oy + ch / 2 < oh / 2 else sh - (oh - oy)
+                x = max(0, min(x, sw - cw))
+                y = max(0, min(y, sh - ch))
         cw, ch = self.size
         fits = x is not None and any(
             disp.get_monitor(i).get_geometry().x - MARGIN <= x + MARGIN and
@@ -377,6 +400,7 @@ class Widget(Gtk.Window):
             for i in range(disp.get_n_monitors()))
         if not fits:
             x, y = self.default_pos(geo, self.index)
+        self.placed = (int(x), int(y))
         self.move(int(x), int(y))
 
     # moving it
@@ -407,13 +431,22 @@ class Widget(Gtk.Window):
         self.app.cover.soon()
         if self.save_id:
             GLib.source_remove(self.save_id)
-        self.save_id = GLib.timeout_add(700, self.save_pos)
+        self.save_id = 0
+        if not self.app.settling:        # moved by a screen change, not by you: don't keep it
+            self.save_id = GLib.timeout_add(700, self.save_pos, self.app.layout())
         return False
 
-    def save_pos(self):
+    def save_pos(self, key):
         self.save_id = 0
+        if self.app.settling or key != self.app.layout():
+            return False
         x, y = self.get_position()
-        self.app.conf['widgets'].setdefault(self.name, {}).update(x=x, y=y)
+        if (x, y) == getattr(self, 'placed', None) and key in \
+                self.app.conf['widgets'].get(self.name, {}).get('at', {}):
+            return False
+        w = self.app.conf['widgets'].setdefault(self.name, {})
+        w.pop('x', None); w.pop('y', None)          # the old single spot
+        w.setdefault('at', {})[key] = [x, y]
         self.app.save_conf()
         return False
 
@@ -1842,6 +1875,7 @@ class Widgets:
 
     def __init__(self):
         self.windows = {}
+        self.settling = 0        # a timer while the screen is changing shape
         self.chooser = None
         self.scan_win = None
 
@@ -1861,7 +1895,39 @@ class Widgets:
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.apply_theme()
         Gtk.Settings.get_default().connect('notify::gtk-theme-name', lambda *_: self.apply_theme())
-        Gdk.Screen.get_default().connect('monitors-changed', lambda *_: GLib.timeout_add(1500, self.replace_all))
+        Gdk.Screen.get_default().connect('monitors-changed', lambda *_: self.screen_changed())
+        Gdk.Screen.get_default().connect('size-changed', lambda *_: self.screen_changed())
+
+    def screen_changed(self):
+        """The screen turned or a monitor came or went. The window manager shoves the cards
+        to fit meanwhile; none of that is saved, and each card goes back to its spot for the
+        new shape once things have settled."""
+        for w in self.windows.values():
+            if w.save_id:
+                GLib.source_remove(w.save_id)
+                w.save_id = 0
+        if self.settling:
+            GLib.source_remove(self.settling)
+
+        def settled():
+            self.replace_all()
+            self.settling = GLib.timeout_add(1500, done)
+            return False
+
+        def done():
+            self.settling = 0
+            return False
+        self.settling = GLib.timeout_add(1500, settled)
+
+    @staticmethod
+    def screen_size():
+        scr = Gdk.Screen.get_default()
+        return scr.get_width(), scr.get_height()
+
+    def layout(self):
+        """A name for the screen's shape: its size and how many monitors."""
+        w, h = self.screen_size()
+        return '%dx%d %d' % (w, h, Gdk.Display.get_default().get_n_monitors())
 
     def apply_theme(self):
         self.dark = dark_mode()
@@ -2038,6 +2104,7 @@ class Chooser(Gtk.Window):
         for n in self.app.conf['widgets']:
             self.app.conf['widgets'][n].pop('x', None)
             self.app.conf['widgets'][n].pop('y', None)
+            self.app.conf['widgets'][n].pop('at', None)
         self.app.save_conf()
         for w in self.app.windows.values():
             w.place()
