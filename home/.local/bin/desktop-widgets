@@ -36,24 +36,27 @@ CAL_COLORS = [BLUE, PURPLE, ORANGE, GREEN, PINK, '#64D2FF', '#FFD60A']
 CSS = b"""
 window.widget { background: transparent; }
 .dw.widget label { color: @wfg; }
-.dw .title { font-weight: 700; font-size: 10.5pt; }
+/* Sizes in px, not pt: px text keeps its size when tablet mode makes the screen's text
+   bigger (DPI 120), so the cards stay the size and in the place they were put. */
+.dw label { font-size: 16px; }
+.dw .title { font-weight: 700; font-size: 14px; }
 .dw .dim { color: @wdim; }
-.dw .small { font-size: 8.5pt; }
-.dw .tiny { font-size: 7.5pt; font-weight: 600; }
-.dw .ring-label { font-size: 8.5pt; font-weight: 600; }
-.dw .speed { font-size: 11pt; font-weight: 700; }
-.dw .weekday { color: #FF3B30; font-weight: 800; font-size: 9pt; letter-spacing: 1px; }
-.dw .bigday { font-size: 34pt; font-weight: 300; }
-.dw .month { color: #FF3B30; font-weight: 800; font-size: 8.5pt; letter-spacing: 1px; }
-.dw .dow { font-size: 7.5pt; font-weight: 700; color: @wdim; }
-.dw .day { font-size: 8.5pt; font-weight: 600; min-width: 20px; min-height: 18px; border-radius: 999px; }
+.dw .small { font-size: 11.3px; }
+.dw .tiny { font-size: 10px; font-weight: 600; }
+.dw .ring-label { font-size: 11.3px; font-weight: 600; }
+.dw .speed { font-size: 14.7px; font-weight: 700; }
+.dw .weekday { color: #FF3B30; font-weight: 800; font-size: 12px; letter-spacing: 1px; }
+.dw .bigday { font-size: 45.3px; font-weight: 300; }
+.dw .month { color: #FF3B30; font-weight: 800; font-size: 11.3px; letter-spacing: 1px; }
+.dw .dow { font-size: 10px; font-weight: 700; color: @wdim; }
+.dw .day { font-size: 11.3px; font-weight: 600; min-width: 20px; min-height: 18px; border-radius: 999px; }
 .dw .day.other { color: @wfaint; }
 .dw .day.today { background-color: #FF3B30; color: #ffffff; }
 .dw .day.picked { background-color: @wsel; }
-.dw .ev-title { font-weight: 700; font-size: 9pt; }
-.dw .ev-time { font-size: 8pt; color: @wdim; }
+.dw .ev-title { font-weight: 700; font-size: 12px; }
+.dw .ev-time { font-size: 10.7px; color: @wdim; }
 .dw button.join { background-image: none; background-color: #30D158; color: #ffffff; border: none;
-              border-radius: 999px; padding: 0 9px; min-height: 18px; font-size: 7.5pt; font-weight: 800;
+              border-radius: 999px; padding: 0 9px; min-height: 18px; font-size: 10px; font-weight: 800;
               box-shadow: none; text-shadow: none; }
 .dw button.join label { color: #ffffff; }
 .dw button.join:hover { background-color: #2CC250; }
@@ -595,7 +598,9 @@ class Ring(Gtk.DrawingArea):
             cr.arc(cx, cy, r, start, end)
             cr.stroke()
         layout = w.create_pango_layout(self.text)
-        layout.set_font_description(Pango.FontDescription('Sans Bold 12'))
+        font = Pango.FontDescription('Sans Bold')
+        font.set_absolute_size(16 * Pango.SCALE)     # px: the same in tablet mode
+        layout.set_font_description(font)
         tw, th = layout.get_pixel_size()
         cr.move_to(cx - tw / 2, cy - th / 2)
         cr.set_source_rgba(*((0.96, 0.96, 0.97, 1) if dark else (0.11, 0.11, 0.12, 1)))

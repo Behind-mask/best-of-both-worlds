@@ -183,6 +183,7 @@ def wallpaper(workspace, w, h):
 
 
 HEAD = 32                        # title row above each window picture
+FLICK = 0.12                     # Task View: a card dragged up this share of the screen closes
 
 
 def card(cr, win, rect, picture):
@@ -426,6 +427,9 @@ class TaskView(Screen):
         owner.remember(self.stack)
         self.wall = wallpaper(self.current.get_number(), self.W, self.H)[1]
         self.walls = [wallpaper(i, self.W, self.H)[0] for i in range(len(self.spaces))]
+        self.press = self.drag = None    # a card being dragged up to close it (as on Android)
+        self.window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.window.connect("button-press-event", self.on_press)
         n, tw, th, gap = len(self.spaces), 192, int(192 * self.H / self.W), 36
         x0 = (self.W - n * tw - (n - 1) * gap) / 2
         self.thumbs = [(int(x0 + i * (tw + gap)), self.H - th - 34, tw, th) for i in range(n)]
@@ -493,7 +497,38 @@ class TaskView(Screen):
                 cr.stroke()
             text(cr, "Desktop %d" % (i + 1), x + w / 2, y - 28, 11, w)
 
+    def on_press(self, _, e):
+        self.mouse = (e.x, e.y)
+        what = self.pointed()
+        self.press = (what[1], e.y) if what and what[0] == "window" else None
+        self.drag = None
+        return True
+
+    def on_motion(self, w, e):
+        if self.press and getattr(e, "state", 0) & Gdk.ModifierType.BUTTON1_MASK:
+            i, y0 = self.press
+            dy = min(0, e.y - y0)
+            if self.drag is not None or dy < -12:
+                self.drag = (i, dy)
+                self.redraw()
+                return True
+        return super().on_motion(w, e)
+
     def highlight(self, cr):
+        if self.drag is not None:        # the card follows the finger up, fading out
+            i, dy = self.drag
+            win, (x, y, w, h) = self.tiles[i]
+            cr.save()
+            cr.rectangle(x - 12, y - HEAD - 12, w + 24, h + HEAD + 24)
+            cr.clip()
+            cr.set_source_surface(self.wall, 0, 0)
+            cr.paint()
+            cr.restore()
+            cr.push_group()
+            card(cr, win, (x, y + dy, w, h), self.owner.cache.get(win.get_xid()))
+            cr.pop_group_to_source()
+            cr.paint_with_alpha(max(0.15, 1 + dy / (2 * FLICK * self.H)))
+            return
         what = self.pointed()
         if not what:
             return
@@ -524,6 +559,18 @@ class TaskView(Screen):
 
     def on_click(self, _, e):
         self.mouse = (e.x, e.y)
+        drag, self.press, self.drag = self.drag, None, None
+        if drag is not None:
+            i, dy = drag
+            if dy <= -FLICK * self.H:    # flicked away: the app closes
+                win = self.tiles[i][0]
+                win.close(self.time())
+                self.stack.remove(win)
+                self.arrange()
+                self.redraw(fresh=True)
+            else:
+                self.redraw()
+            return True
         what = self.pointed()
         if not what:
             if e.y < self.H - STRIP_H:

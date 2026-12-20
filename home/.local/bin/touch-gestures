@@ -21,6 +21,16 @@
                         button sits in the bottom-right corner for apps that don't say when
                         a text box is tapped
 
+Tablet mode (folded into a tablet or tent, laptop screen only): it works like an Android
+tablet. Apps fill the screen and text is bigger (see tablet.py), and the edges work as
+Android's gesture navigation does:
+
+  swipe in, either side Back
+  swipe down, top edge  Control Center (Android's quick settings and notifications)
+  swipe up, bottom edge Home: the desktop and dock, every window out of the way; keep
+                        going up a third of the screen: Task View (Android's Recents),
+                        where a card flicked up closes its app
+
 Everything else (tap, drag, scroll, pinch, two fingers) goes to the app exactly as
 before. How: an X "touch grab" shows us each touch first. Within a moment (the finger
 moves, lifts, or a second finger comes) we either give it back to the app, which then
@@ -196,12 +206,16 @@ class Recognizer:
         elif self.mode == "edge":
             self.edge_track(t)
 
+    def back_edge(self):
+        """Back from this edge: the right one, and in tablet mode the left one too."""
+        return self.edge == "right" or (self.edge == "left" and self.out.tablet())
+
     def edge_start(self, t):
         sx, sy, sw, sh = self.screen
-        if self.edge == "right":
-            self.out.back_arrow(t.y, self.inward(t)[0])     # Back comes when the finger lifts
+        if self.back_edge():
+            self.out.back_arrow(t.y, self.inward(t)[0], self.edge)  # Back when the finger lifts
             return
-        if self.edge == "top" and t.x0 - sx >= CONTROL_TOP * sw:
+        if self.edge == "top" and (t.x0 - sx >= CONTROL_TOP * sw or self.out.tablet()):
             self.fired = "control"
         else:
             self.fired = {"left": "control", "top": "topbar", "bottom": "dock"}[self.edge]
@@ -209,8 +223,8 @@ class Recognizer:
 
     def edge_track(self, t):
         inward = self.inward(t)[0]
-        if self.edge == "right":
-            self.out.back_arrow(t.y, inward)
+        if self.back_edge():
+            self.out.back_arrow(t.y, inward, self.edge)
         elif self.edge == "bottom" and self.fired == "dock" and inward >= TASK_VIEW_UP * self.screen[3]:
             self.fired = "taskview"
             self.out.edge("taskview", t.x, t.y, self.screen)
@@ -242,11 +256,14 @@ class Recognizer:
                 self.out.seek(self.seek, t.x, t.y)
             else:
                 self.decide("pass")          # lifted before anything else: a tap
-        if self.mode == "edge" and self.edge == "right":
-            self.out.back_arrow(None, 0)
+        if self.mode == "edge" and self.back_edge():
+            self.out.back_arrow(None, 0, self.edge)
             if self.inward(t)[0] >= BACK:
                 self.fired = "back"
                 self.out.edge("back", t.x, t.y, self.screen)
+        elif self.mode == "edge" and self.fired == "dock" and self.out.tablet():
+            self.fired = "home"                  # Android: a short swipe up is Home
+            self.out.edge("home", t.x, t.y, self.screen)
         if self.fingers == 1:
             self.last_tap = (t.x, t.y, now) if tap and self.mode in ("pass", "seek") else None
         del self.touches[tid]
@@ -928,6 +945,13 @@ def main():
             keyboard_button(posture.tablet)
             if not posture.tablet:           # unfolded: put the keyboard away, like Windows
                 hide_keyboard()
+        # tablet mode: folded, with the laptop screen the only one (a monitor means a desk)
+        want = posture.tablet and Gdk.Display.get_default().get_n_monitors() == 1
+        if want != tablet.on:
+            try:
+                tablet.set(want)
+            except Exception as e:
+                log("tablet mode failed: %r" % e)
         fast = busy or posture.changing() or rec.touches
         GLib.timeout_add(250 if fast else 1000, check_posture)
         return False
@@ -1025,6 +1049,8 @@ def main():
         swipe = None
         log("swipe typing off: %s" % e)
     typing = SwipeTyping(scr, swipe, Gtk, Gdk, GLib, cairo) if swipe else None
+    from tablet import Tablet
+    tablet = Tablet(log, GLib)
 
     class Out:
         def keyboard(self, x, y):
@@ -1072,14 +1098,18 @@ def main():
                 scr.keys(PLAYERS[app][way == "forward"])
                 show_hint(way, x, y, linger=450)
 
-        def back_arrow(self, y, inward):
+        def back_arrow(self, y, inward, edge="right"):
             if y is None:
                 if hint.kind == "back":
                     hint.hide()
                 return
             sx, _sy, sw, _sh = rec.screen
             p = min(1.0, max(0.0, inward / BACK))
-            show_hint("back", sx + sw - 8 - p * (size / 2 + 6), y, p)
+            step = 8 + p * (size / 2 + 6)
+            show_hint("back", sx + step if edge == "left" else sx + sw - step, y, p)
+
+        def tablet(self):
+            return tablet.on
 
         def swipe(self, way, fingers):
             tell_gestures("touch:%s:%d" % (way, fingers))
@@ -1095,7 +1125,9 @@ def main():
             if action == "back":
                 # the "back" mouse button, at the finger: browsers, Files, VS Code,
                 # most apps go back a page for it
-                scr.click(min(x, sx + sw - BACK), y, 8)
+                scr.click(max(sx + BACK, min(x, sx + sw - BACK)), y, 8)
+            elif action == "home":
+                tablet.home()
             elif action == "taskview":
                 tell_gestures("touch:taskview")
             elif action == "control":
@@ -1144,6 +1176,10 @@ def main():
         return True
 
     def bye(*_):
+        try:
+            tablet.set(False)
+        except Exception as e:
+            log("tablet mode: %r" % e)
         touch_mode(False)
         keyboard_button(False)
         Gtk.main_quit()

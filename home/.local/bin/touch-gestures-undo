@@ -4,6 +4,13 @@
 a="$HOME/.config/autostart"
 rm -f "$a/touch-gestures.desktop" "$a/auto-rotate.desktop" "$a/onboard-autostart.desktop"
 pkill -u "$(id -u)" -f '/\.local/bin/touch-gestures$'    # shows the pointer again
+sleep 1
+# tablet mode's bigger text and bars, if it could not put them back itself
+if [ -f "$HOME/.cache/bobw/tablet-saved.json" ]; then
+  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import tablet
+tablet.Tablet.put_back_settings(type("T", (), {"log": staticmethod(print)})())' \
+    "$HOME/.local/share/touch-gestures"
+fi
 pkill -u "$(id -u)" -f '/\.local/bin/auto-rotate$'
 pkill -u "$(id -u)" -x onboard
 gsettings set org.onboard.auto-show enabled false 2>/dev/null
