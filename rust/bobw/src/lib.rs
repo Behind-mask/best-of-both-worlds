@@ -8,6 +8,7 @@ pub mod autostart;
 pub mod blueman_blocker;
 pub mod fifo;
 pub mod island;
+pub mod notify;
 pub mod paths;
 pub mod status_icon;
 pub mod theme;

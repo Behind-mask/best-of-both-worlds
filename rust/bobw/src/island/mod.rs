@@ -32,6 +32,7 @@ use gtk::prelude::*;
 
 use draw::{hex_rgb, mmss, paint_icon, rounded, text, text_width, Align, Rgb, BLACK, DIM, GREEN, GREY, ORANGE, WHITE};
 pub use link::Link;
+pub(crate) use media::lookup as lookup_value;
 use media::Media;
 use meetings::{Event, Meetings};
 use screen::Screen;

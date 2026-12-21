@@ -16,8 +16,9 @@
 # autostart entries start a little later and step aside when this one already has them.
 #
 # While the helpers move to Rust (rust/PLAN.md), the Rust cc-tray shows the icons, hosts the
-# volume popup, the blueman tray blocker and the island, and starts this script with --rest for
-# everything else: then this one shows no icons and leaves those pieces to the Rust one.
+# volume popup, the blueman tray blocker, the notification banners and the island, and starts
+# this script with --rest for everything else: then this one shows no icons and leaves those
+# pieces to the Rust one.
 import os, stat, subprocess, sys
 import importlib.machinery, importlib.util
 import gi
@@ -302,8 +303,9 @@ def main():
                    host('blueman tray blocker', lambda: load('blueman_tray_blocker',
                                                              os.path.join(BIN, 'blueman-tray-blocker')).start())]
     # gestures before the widgets: Task View wants to set up Wnck first
-    extras += [host('gestures', host_gestures),
-               host('notifications', host_notifications)]
+    extras.append(host('gestures', host_gestures))
+    if not rest:
+        extras.append(host('notifications', host_notifications))
     GLib.timeout_add_seconds(3, host_widgets, extras)
     Gtk.main()
 

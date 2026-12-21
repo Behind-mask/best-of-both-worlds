@@ -6,9 +6,11 @@
 //!   - the volume popup (volume-hud, fed by volume-key through its pipe)
 //!   - the Blueman tray blocker (holds org.blueman.Tray)
 //!   - the AT_SPI_BUS guard
-//!   - the top-bar island (mac-island), which then also shows the volume level
+//!   - the notification banners (mac-notify), while they are switched on
+//!   - the top-bar island (mac-island), which then also shows the volume and brightness levels
+//!     and the charger, Bluetooth and Wi-Fi messages
 //!
-//! What is not in Rust yet (Control Center, the notification banners, touchpad gestures and
+//! What is not in Rust yet (Control Center, touchpad gestures and
 //! Task View, the desktop widgets) runs in one Python host: the Python
 //! cc-tray started with `--rest`, kept at ~/.local/share/bobw/python/cc-tray. It ends when this
 //! program ends. See rust/PLAN.md.
@@ -20,7 +22,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bobw::status_icon::StatusIcon;
-use bobw::{a11y_guard, blueman_blocker, fifo, island, paths, theme, volume_hud, warn};
+use bobw::{a11y_guard, blueman_blocker, fifo, island, notify, paths, theme, volume_hud, warn};
 use glib::{Variant, VariantTy};
 use gtk::prelude::*;
 
@@ -369,18 +371,26 @@ fn main() {
     }
     let hud = volume_hud::host();
     let _blocker = blueman_blocker::start();
+    let banners = notify::host();
     start_python_host();
     // a few seconds in, as the widgets and the island always started: the desktop is up by then
     let hosted: Rc<RefCell<Option<island::Hosted>>> = Rc::default();
     let h = hosted.clone();
     let popup = hud.as_ref().map(|h| h.popup.clone());
+    let notes = banners.clone();
     glib::timeout_add_seconds_local_once(3, move || {
         let island = island::host();
-        if let (Some(island), Some(popup)) = (&island, &popup) {
-            popup.set_island(island.island.clone());
+        if let Some(island) = &island {
+            if let Some(popup) = &popup {
+                popup.set_island(island.island.clone());
+            }
+            if let Some(notes) = &notes {
+                notes.set_island(island.island.clone());
+            }
         }
         *h.borrow_mut() = island;
     });
     gtk::main();
     drop(hud); // held (with its D-Bus name) for the life of the program
+    drop(banners);
 }

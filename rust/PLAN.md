@@ -111,7 +111,7 @@ Crate choices:
 Rust process. So while the move is going on:
 
 1. The Rust `cc-tray` does what is already ported (tray icons, the AT_SPI_BUS guard, the volume
-   popup, the Blueman blocker, the island; more as they are ported).
+   popup, the Blueman blocker, the island, the notification banners; more as they are ported).
 2. It starts **one** Python host for everything not yet ported: the Python `cc-tray` with
    `--rest`, kept at `~/.local/share/bobw/python/cc-tray`. With `--rest` the Python one shows no
    tray icons and skips the pieces the Rust one already has (each piece also steps aside on its
@@ -152,8 +152,11 @@ Always-running processes first, biggest saving first:
    (x11rb, no Wnck), meetings from the Calendar widget's file. *(done: `rust/bobw/src/island/`,
    `rust/mac-island`; hosted in the Rust `cc-tray`, which now shows the volume level in the
    island in-process)*
-3. `mac-notify` (Notifications server, banners, UPower/NM/BlueZ messages). Also its systemd
-   service path. Removes the separate 75 MB process when it runs on its own.
+3. **`mac-notify`**: the Notifications server, banners, UPower/NM/BlueZ messages, Do Not
+   Disturb from Xfconf, levels and messages to the island. *(done: `rust/bobw/src/notify/`,
+   `rust/mac-notify`; hosted in the Rust `cc-tray` while the banners are switched on, otherwise
+   the same binary is the `xfce4-notifyd.service` override, with the same takeover from the
+   stock daemon, pid file and signals)*
 4. `control-center` (largest UI; tiles, drag to rearrange, MPRIS, brightness, rotation lock).
    After this the Python host no longer needs libnm.
 5. `mac-gestures` (touchpad gestures, Task View).
@@ -255,3 +258,28 @@ player), `--timer`, `--cancel-timer`, `--quit`. On the desktop: the volume keys 
 `mac-notify`'s brightness level show in the island. One difference: `mac-island --timer x`
 crashed the Python island's command handler (`printerr` does not exist in PyGObject) and the
 command hung; the Rust one prints "--timer needs minutes" and exits with status 1.
+
+### After step 3 (the banners in Rust)
+
+Same conditions (separate test display and session bus; the same seven notifications sent, all
+expired and settled, then 30 s measured), `mac-notify` on its own as the systemd service runs it:
+
+| | RSS | PSS | Private dirty | CPU idle |
+| --- | --- | --- | --- | --- |
+| Python `mac-notify` | 119 MB | 36 MB | 30 MB | 0.10 % |
+| Rust `mac-notify` | 93 MB | 19 MB | 13 MB | 0.10 % |
+
+Hosted, it costs the Rust `cc-tray` next to nothing: on the desktop after the switch, `cc-tray`
+with the icons, volume popup, island and banners was 45 MB RSS / 14 MB PSS / 11 MB private,
+0.2 % CPU, and the separate `mac-notify` service process (which ran on this machine because the
+Python host started after it) is gone. The Python host was 120 MB RSS / 70 MB PSS / 62 MB
+private, 0.5 % CPU.
+
+Behaviour checked side by side with the Python one on two test displays: the screenshots of
+plain, markup, wrapped three-line, browser (origin line), Teams (own icon), progress-bar,
+critical, replaced, image-data and action-button banners, the hover cross, and Do Not Disturb
+(hidden, critical still shown) are the same to the pixel; `GetServerInformation`,
+`GetCapabilities`, and the `ActionInvoked` / `NotificationClosed` signals for an action button,
+a click on the banner (default action), the cross area, the timeout and `CloseNotification` come
+in the same order with the same ids and reasons. Hosted in `cc-tray`: the brightness level shows
+in the island and a separate `mac-notify` steps aside ("already running", status 0).
