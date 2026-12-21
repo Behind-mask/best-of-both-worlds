@@ -64,7 +64,7 @@ All scripts are in `home/.local/bin/`.
 | `blueman-tray-blocker` | Stops a second Bluetooth icon appearing. |
 | `mac-power` | macOS-style "Are you sure you want to shut down / restart / log out?" with a 60 second countdown, and the power-button dialog (Shut Down, Restart, Sleep, Log Out). Used by the menu, Ctrl+Alt+Delete and Shift+Super+Q. |
 | `alt-f4` | Alt+F4 as on Windows: closes the active window, and on the desktop opens that shut down dialog (Xfce opened its own log out dialog there). |
-| `power-key-watch` | Opens that dialog when the power button is pressed. |
+| `power-key-watch` | Opens that dialog when the power button is pressed. A small Rust program (built at install from `rust/`). |
 | `mac-lock` | Locks the screen with the macOS-style lock screen (Super+L, Ctrl+Super+Q, menu). First saves the screen layout, so the lock screen shows on the screens you are using. |
 | `clipman-start` | Starts the clipboard manager with a small add-on (`clipman/clipman-style.c`, built at install) so the Super+V clipboard shows each copied item as its own rounded card, macOS style. It also keeps the clipboard working with the lid closed (Clipman used to quit after a minute when no top bar had a system tray) and starts Clipman again if it crashes. |
 | `clipboard-popup` | Super+V: starts Clipman first if it isn't running, then shows the clipboard. |

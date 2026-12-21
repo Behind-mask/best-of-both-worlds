@@ -13,7 +13,6 @@ xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/power-button-action 
 xfconf-query -c xfce4-session -p /general/LockCommand -s ''
 xfconf-query -c xfce4-screensaver -p /lock/sleep-activation -r 2>/dev/null
 rm -f "$HOME/.config/autostart/power-key-watch.desktop"
-pid=$(ps -eo pid,args | awk '$2 ~ /python3$/ && $3 ~ /power-key-watch$/ {print $1}')
-[ -n "$pid" ] && kill $pid
+pkill -u "$(id -u)" -f '/\.local/bin/power-key-watch$'
 light-locker-command -q 2>/dev/null
 echo "Done. Shortcuts, menu buttons, power button and screen lock are back to the Xfce ones."

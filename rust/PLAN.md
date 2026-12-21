@@ -196,7 +196,7 @@ Always-running processes first, biggest saving first:
    done: `rust/touch-to-laptop`, a program of its own on x11rb with no toolkit; it still runs
    `xrandr`, `xinput`, `xfconf-query` and `xfce4-panel` as the Python one did `auto-rotate` done:
    `rust/auto-rotate`, GIO for D-Bus and the main loop, window places over X as libwnck does
-   it, no toolkit.)*
+   it, no toolkit. `power-key-watch` done: `rust/power-key-watch`, x11rb only.)*
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
     `app-uninstall`, `touch-text-boxes`.
@@ -656,3 +656,28 @@ the last), flat on a table (stays), the sensor going away and coming back (claim
 coming back without an accelerometer (not claimed). The turns, the claims, every window move
 asked for (with the same flags) and the log lines were the same; the only differences were
 whether the test's snapshot came just before or just after a turn made by the 3-second check.
+
+### After step 9: power-key-watch
+
+Started fresh on a test display, 5 s to settle, then 20 s measured (both sleep until X sends
+a key event):
+
+| | RSS | PSS | Private dirty | CPU |
+| --- | --- | --- | --- | --- |
+| Python `power-key-watch` | 16 MB | 8 MB | 7 MB | 0.00 % |
+| Rust `power-key-watch` | 3 MB | 1 MB | 0.2 MB | 0.00 % |
+
+On the desktop after the switch: 3 MB RSS (the Python one: 9 MB with 6 MB more in swap).
+
+Behaviour checked against the Python one on a test display, pressing keys through XTest, with
+a fake `mac-power` noting each start: a press opens the dialog, presses within a second of the
+last opening are ignored, another key does nothing, holding the key opens it once, and a press
+while another program grabs the power key still opens it (both ask for XInput 2.4, so raw
+events come during grabs). The dialog starts in its own session with the same signal state, and
+no finished dialogs are left as zombies. The same starts, in the same steps.
+
+One difference, on purpose: if `mac-power` is missing the Python one ended with an error, so
+the power key did nothing until the next login; the Rust one carries on.
+
+`lock-screen-undo` found the watcher by looking for a `python3` process; it now stops it by its
+path, which finds either.
