@@ -148,7 +148,8 @@ build_gtk_addons() {  # small add-ons: clipboard card look, menu Uninstall optio
 }
 
 # The helpers that are already in Rust (see rust/PLAN.md), built into $WORK/rust-bin.
-RUST_HELPERS=(cc-tray volume-hud blueman-tray-blocker mac-island mac-notify control-center mac-gestures)
+RUST_HELPERS=(cc-tray volume-hud blueman-tray-blocker mac-island mac-notify control-center mac-gestures
+              desktop-widgets)
 
 build_rust() {
   [ -f "$SRC/rust/Cargo.toml" ] || return 1
@@ -175,8 +176,7 @@ build_rust() {
 }
 
 # Put the Rust helpers in place of the Python ones of the same name. The Python ones are kept
-# in $STATE/python: the Rust cc-tray runs the Python cc-tray from there (with --rest) for the
-# helpers that are not in Rust yet.
+# in $STATE/python, for reference: nothing runs them any more.
 install_rust() {
   local h
   rm -rf "$STATE/python"

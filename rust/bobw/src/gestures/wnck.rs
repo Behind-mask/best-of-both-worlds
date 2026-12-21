@@ -109,6 +109,22 @@ ptr!(Workspace);
 ptr!(Window);
 
 impl Screen {
+    /// The GObject, for its signals.
+    pub fn object(&self) -> &glib::Object {
+        &self.0
+    }
+}
+
+impl Window {
+    pub fn object(&self) -> &glib::Object {
+        &self.0
+    }
+    pub fn from_object(o: glib::Object) -> Window {
+        Window(o)
+    }
+}
+
+impl Screen {
     /// The default screen, after telling libwnck that we act for the user (a pager).
     pub fn get_default() -> Option<Screen> {
         unsafe {

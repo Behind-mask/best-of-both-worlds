@@ -110,6 +110,9 @@ Crate choices:
 
 ## Running side by side during the move
 
+*(Over since step 6: the Rust `cc-tray` hosts everything itself and no longer starts the Python
+host. The Python `cc-tray` keeps its `--rest` mode, but nothing runs it.)*
+
 `cc-tray` hosts most of the always-running helpers, and Python modules cannot be loaded into a
 Rust process. So while the move is going on:
 
@@ -133,12 +136,13 @@ Python callers of a ported helper must not load it as a Python module any more. 
 island: `mac-notify` and `volume-hud` used to load `~/.local/bin/mac-island` as Python source
 for its link; they now carry their own small D-Bus `IslandLink`.
 
-The Rust island gets meetings from a file: the Calendar widget (still Python) writes the timed
+The Rust island gets meetings from a file: the Calendar widget (Rust since step 6) writes the timed
 events of the next two days to `~/.cache/desktop-widgets/upcoming.json` whenever it reads its
 calendars, and touches it every 15 minutes. When the file is older than that (the widget is
 off), the island runs `desktop-widgets --upcoming` once per 15 minutes, which reads the
-calendars and writes the file, as the Python island read the calendars itself. When the widgets
-are ported, the island reads the events in-process again.
+calendars and writes the file, as the Python island read the calendars itself. The Rust
+`desktop-widgets --upcoming` does this in 0.06 s and 15 MB (Python: 0.56 s, 125 MB), so the
+island keeps using the file even now that both are in one process.
 
 **Restarting a helper by hand:** start it inside the login session (for example through
 Thunar's `org.xfce.FileManager.Execute` over D-Bus), not from a terminal of another app's
@@ -171,7 +175,11 @@ Always-running processes first, biggest saving first:
    through `win-snap.fifo`. *(done: `rust/bobw/src/gestures/`, `rust/mac-gestures`; hosted in
    the Rust `cc-tray` while the gestures are switched on, with the same lock file, so the
    autostarted `mac-gestures` still steps aside. The Python host no longer loads libwnck.)*
-6. `desktop-widgets` (System, Calendar, storage scan). After this the Python host is gone.
+6. **`desktop-widgets`**: the glass cards over the blurred wallpaper, System (rings, network
+   graph), Calendar (iCal feeds with recurring events and time zones, events of your own,
+   reminders with the chime), the storage scan and the Widgets window. *(done:
+   `rust/bobw/src/widgets/`, `rust/desktop-widgets`; hosted in the Rust `cc-tray` while the
+   widgets are switched on. The Python host is no longer started.)*
 7. `touch-gestures` with `tablet.py` and `swipe.py` (second-largest always-running process).
 8. `topbar-push`, `topbar-buttons-filter`, `fullscreen-edges`, `teams-fix` (pure X11, small,
    good x11rb exercises; can be done in parallel).
@@ -196,7 +204,7 @@ The greeter (`greeter/greeter.py`) is outside `home/.local/bin` and not part of 
   steps; GTK headers come from `libgtk-3-dev`, already installed for the C add-ons.
 - `cargo build --release --locked` in `rust/` (the log is kept in `~/.local/share/bobw/rust-build.log` when it fails).
 - On success, for each ported helper: the Python original is moved to
-  `~/.local/share/bobw/python/<name>` (needed by the side-by-side host and as fallback) and the
+  `~/.local/share/bobw/python/<name>` (kept for reference; until step 6 the side-by-side host ran from there) and the
   binary is copied to `~/.local/bin/<name>`. `files.list` already lists `.local/bin/<name>`, so
   `uninstall.sh` removes the binary and puts the user's old file back as before; the Python
   copies go with `~/.local/share/bobw`.
@@ -366,3 +374,43 @@ checks the size 120 ms later and asks again. `mac-gestures --watch` finds the to
 (`/dev/input/event7`) as the Python one does. Hosted: cc-tray holds `mac-gestures.lock`, a
 separate `mac-gestures` exits with "mac-gestures is already running", and Task View and
 Win+Left work through the pipe.
+
+### After step 6 (desktop widgets in Rust; no Python host)
+
+On the desktop with your two calendars, wallpaper and theme. Before, with the Python host still
+running the widgets (20 s measured); after, the Rust `cc-tray` hosting everything (60 s):
+
+| | RSS | PSS | Private dirty | In swap | CPU |
+| --- | --- | --- | --- | --- | --- |
+| Rust `cc-tray` (before) | 32 MB | 9 MB | 6 MB | 15 MB | 0.20 % |
+| Python host with the widgets (before) | 76 MB | 42 MB | 35 MB | 23 MB | 0.45 % |
+| Rust `cc-tray` with the widgets (after) | 64 MB | 34 MB | 21 MB | 0 | 0.62 % |
+
+Before, the two were 51 MB PSS plus 38 MB that had been pushed out to swap; after, one process
+of 34 MB with nothing in swap, and no Python running at all. Idle CPU is the same: most of it is
+the System widget's once-a-second update, which both versions do. `desktop-widgets --upcoming`
+(what the island runs when the widget is off): Python 0.56 s / 125 MB peak, Rust 0.06 s / 15 MB.
+
+Behaviour checked side by side with the Python one on two test displays (xfwm4, a throwaway
+home with two test calendars served over HTTP, your wallpaper and theme):
+- the calendar reader gives the same events, line for line, for your two real cached calendars
+  and for a test calendar of edge cases (monthly last Friday with an exception, Windows and
+  custom time zones, moved and cancelled repeats, yearly second Sunday, biweekly until a date,
+  day 31 and the last day of the month, a bad date skipped with the same message);
+- screenshots are the same to the pixel apart from the System widget's live numbers: light and
+  dark, the start, a picked day, the menus, New Event, Add Calendar (a bad link with its
+  message, then a good one), Manage Calendars and removing one, the Widgets window with its
+  switches, Put Back in the Corner, the reminder banner, the storage scan;
+- `config.json`, `events.json`, `upcoming.json` and the cache file names come out the same,
+  byte for byte, after each of those steps;
+- hosted: a second `desktop-widgets` opens the Widgets window in `cc-tray` and exits,
+  `--quit` removes the widgets and `--background` brings them back, `cc-tray` keeps running.
+
+Differences on purpose:
+- calendar links are fetched with `curl`, so when a link can't be reached the reason given
+  after "Could not reach it" is curl's wording, not Python's;
+- the storage scan's legend ("Your files · Apps & system · Other") now shows; in the Python one
+  the `&` broke the markup and the line stayed empty;
+- the 15-minute calendar refresh stops when the Calendar widget is switched off (the Python
+  timer kept running; the island's `--upcoming` covers that case);
+- the wallpaper path is read from Xfconf over D-Bus instead of running `xfconf-query`.

@@ -13,9 +13,11 @@ pub mod gestures;
 pub mod island;
 pub mod notify;
 pub mod paths;
+pub mod pyjson;
 pub mod status_icon;
 pub mod theme;
 pub mod volume_hud;
+pub mod widgets;
 
 /// Print a message on stderr with the program's name first, like the Python scripts did.
 #[macro_export]

@@ -16,7 +16,7 @@
 mod libinput;
 pub mod overview;
 pub mod snap;
-mod wnck;
+pub(crate) mod wnck;
 mod x;
 
 use std::cell::RefCell;

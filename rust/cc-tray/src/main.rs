@@ -13,19 +13,17 @@
 //!     and the charger, Bluetooth and Wi-Fi messages
 //!   - touchpad gestures, Task View, the app switcher and Win+arrow snapping (mac-gestures),
 //!     while they are switched on
+//!   - the desktop widgets (desktop-widgets), while they are switched on
 //!
-//! What is not in Rust yet (the desktop widgets) runs in one Python host: the Python
-//! cc-tray started with `--rest`, kept at ~/.local/share/bobw/python/cc-tray. It ends when this
-//! program ends. See rust/PLAN.md.
+//! Everything is in Rust now: no Python runs. See rust/PLAN.md.
 
 use std::cell::{Cell, RefCell};
-use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
 use bobw::status_icon::StatusIcon;
-use bobw::{a11y_guard, autostart, blueman_blocker, control_center, gestures, island, notify, paths, theme, volume_hud, warn};
+use bobw::{a11y_guard, autostart, blueman_blocker, control_center, gestures, island, notify, paths, theme, volume_hud, warn, widgets};
 use glib::{Variant, VariantTy};
 use gtk::prelude::*;
 
@@ -320,44 +318,6 @@ fn bluetooth_icon(bus: Option<gio::DBusConnection>) -> Rc<dyn Fn()> {
     update
 }
 
-// ---------------------------------------------------------------- the Python host
-
-/// Start the Python cc-tray with --rest for what is not in Rust yet. It gets SIGTERM when
-/// this program ends (PR_SET_PDEATHSIG), so restarting cc-tray restarts it too.
-fn start_python_host() {
-    let script = std::env::var_os("BOBW_PYTHON_HOST")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| paths::state().join("python/cc-tray"));
-    if !script.exists() {
-        warn!("no Python host at {}: the desktop widgets run on their own", script.display());
-        return;
-    }
-    let parent = unsafe { libc::getpid() };
-    let mut cmd = Command::new("python3");
-    cmd.arg(&script).arg("--rest");
-    unsafe {
-        cmd.pre_exec(move || {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            if libc::getppid() != parent {
-                libc::_exit(0); // we are already gone
-            }
-            Ok(())
-        });
-    }
-    match cmd.spawn() {
-        Ok(child) => {
-            let pid = child.id();
-            // reap it when it ends, without blocking (a crash there leaves the icons up)
-            glib::child_watch_add_local(glib::Pid(pid as i32), move |_, status| {
-                if status != 0 {
-                    warn!("the Python host ended (status {status})");
-                }
-            });
-        }
-        Err(e) => warn!("could not start the Python host: {e}"),
-    }
-}
-
 fn main() {
     if gtk::init().is_err() {
         eprintln!("cc-tray: cannot open the display");
@@ -382,13 +342,15 @@ fn main() {
     if autostart::enabled("mac-gestures") {
         gestures::host(); // false: a separate mac-gestures has them
     }
-    start_python_host();
     // a few seconds in, as the widgets and the island always started: the desktop is up by then
     let hosted: Rc<RefCell<Option<island::Hosted>>> = Rc::default();
+    let desk: Rc<RefCell<Option<Rc<widgets::App>>>> = Rc::default();
     let h = hosted.clone();
+    let d = desk.clone();
     let popup = hud.as_ref().map(|h| h.popup.clone());
     let notes = banners.clone();
     glib::timeout_add_seconds_local_once(3, move || {
+        *d.borrow_mut() = widgets::host(); // None: switched off, or a separate desktop-widgets has them
         let island = island::host();
         if let Some(island) = &island {
             if let Some(popup) = &popup {
