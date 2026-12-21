@@ -1,0 +1,11 @@
+[package]
+name = "touch-to-laptop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Plain X11, no toolkit: it stays small.
+[dependencies]
+x11rb.workspace = true
+libc.workspace = true
+serde_json.workspace = true

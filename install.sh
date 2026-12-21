@@ -150,7 +150,7 @@ build_gtk_addons() {  # small add-ons: clipboard card look, menu Uninstall optio
 # The helpers that are already in Rust (see rust/PLAN.md), built into $WORK/rust-bin.
 RUST_HELPERS=(cc-tray volume-hud blueman-tray-blocker mac-island mac-notify control-center mac-gestures
               desktop-widgets touch-gestures topbar-push
-              topbar-buttons-filter fullscreen-edges teams-fix)
+              topbar-buttons-filter fullscreen-edges teams-fix touch-to-laptop)
 
 build_rust() {
   [ -f "$SRC/rust/Cargo.toml" ] || return 1

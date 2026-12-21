@@ -920,6 +920,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "touch-to-laptop"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "x11rb",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"

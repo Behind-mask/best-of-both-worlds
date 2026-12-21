@@ -192,7 +192,9 @@ Always-running processes first, biggest saving first:
    program of its own on x11rb with no toolkit, so it stays tiny. `topbar-buttons-filter`,
    `fullscreen-edges` and `teams-fix` done the same way: `rust/topbar-buttons-filter`,
    `rust/fullscreen-edges`, `rust/teams-fix`. Step 8 is complete.)*
-9. `touch-to-laptop`, `auto-rotate`, `power-key-watch`, `dock-preview-center`.
+9. `touch-to-laptop`, `auto-rotate`, `power-key-watch`, `dock-preview-center`. *(`touch-to-laptop`
+   done: `rust/touch-to-laptop`, a program of its own on x11rb with no toolkit; it still runs
+   `xrandr`, `xinput`, `xfconf-query` and `xfce4-panel` as the Python one did.)*
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
     `app-uninstall`, `touch-text-boxes`.
@@ -587,3 +589,32 @@ second try: the window manager's answers to its own repair came in while it was 
 queued them, and it then slept with nothing due (the same as in `fullscreen-edges`). Two
 crashes are gone too: a `screenSharing` setting that is not a dictionary is left alone, and
 Motif hints shorter than five numbers are read as zeros.
+
+### After step 9: touch-to-laptop
+
+Started fresh on a test display with fake `xrandr`, `xinput`, `xfconf-query` and `xfce4-panel`,
+10 s to settle, then 30 s measured (both look at the lid once a second):
+
+| | RSS | PSS | Private dirty | CPU |
+| --- | --- | --- | --- | --- |
+| Python `touch-to-laptop` | 15 MB | 8 MB | 7 MB | 0.03 % |
+| Rust `touch-to-laptop` | 3 MB | 1 MB | 0.2 MB | 0.00 % |
+
+On the desktop after the switch: 3 MB RSS / 1 MB PSS / 0.2 MB private, 0.05 % CPU over a
+minute (the Python one: 9 MB RSS with 6 MB in swap, 0.05 %). The bars, the touchscreen's
+mapping and the lock screen's `screens.json` were the same after the switch.
+
+Behaviour checked against the Python one, each in a sandbox with its own `/proc` (so the panel
+check sees only the fake panel), a fake lid file and its own lock-screen folder, the fake
+commands logging every change, and real RandR events from the test display: laptop only; a
+monitor plugged in to the right; mirrored (the copies of the bars hidden); apart again with
+the monitor turned; lid closed (touchscreen off, laptop screen off, its bars moved to the
+monitor and the monitor's hidden, panel restarted); lid opened (all put back); closed again;
+monitor unplugged while closed; opened with no monitor; closed and opened with no monitor
+(touchscreen only); a monitor plugged in but off and the lid closed (monitor switched on);
+stopped with SIGTERM while the bars were moved (put back); and `--save-layout`. The commands
+run, in order, and the state, moved-bars and `screens.json` files after each step were the
+same, byte for byte.
+
+`mac-lock` now runs `touch-to-laptop --save-layout` directly instead of through `python3 -I`
+(which can't run the Rust program; the direct call works with either).
