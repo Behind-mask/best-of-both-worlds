@@ -398,18 +398,41 @@ class Banner:
         return False
 
 
+class IslandLink:
+    """Hands a level or a message to the top-bar island (mac-island) over D-Bus: org.gtk.Actions
+    on /local/bobw/Island. level() and announce() say False when no island runs (show it
+    yourself then). mac-island may be a Rust program, so it is not loaded as a module."""
+    APP_ID = 'local.bobw.Island'
+    PATH = '/local/bobw/Island'
+
+    def __init__(self):
+        self.up = False
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        Gio.bus_watch_name_on_connection(self.bus, self.APP_ID, Gio.BusNameWatcherFlags.NONE,
+                                         lambda *a: setattr(self, 'up', True),
+                                         lambda *a: setattr(self, 'up', False))
+
+    def call(self, action, param):
+        if not self.up:
+            return False
+        self.bus.call(self.APP_ID, self.PATH, 'org.gtk.Actions', 'Activate',
+                      GLib.Variant('(sava{sv})', (action, [param], {})), None,
+                      Gio.DBusCallFlags.NONE, 1000, None, None)
+        return True
+
+    def level(self, kind, value, icon_name=None):
+        return self.call('level', GLib.Variant('(sds)', (kind, float(value), icon_name or '')))
+
+    def announce(self, icon_name, colour, title, body):
+        return self.call('announce', GLib.Variant('(ssss)', (icon_name, colour, title, body)))
+
+
 def island_link():
     """The top-bar island (mac-island) in another process, or None when it is not installed."""
-    path = os.path.expanduser('~/.local/bin/mac-island')
-    if not os.path.exists(path):
+    if not os.path.exists(os.path.expanduser('~/.local/bin/mac-island')):
         return None
     try:
-        import importlib.machinery, importlib.util
-        sys.dont_write_bytecode = True
-        loader = importlib.machinery.SourceFileLoader('mac_island_link', path)
-        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('mac_island_link', loader))
-        loader.exec_module(mod)
-        return mod.Link()
+        return IslandLink()
     except Exception as e:
         print('no island link:', repr(e), file=sys.stderr)
         return None

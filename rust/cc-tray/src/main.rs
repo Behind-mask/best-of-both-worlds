@@ -6,9 +6,10 @@
 //!   - the volume popup (volume-hud, fed by volume-key through its pipe)
 //!   - the Blueman tray blocker (holds org.blueman.Tray)
 //!   - the AT_SPI_BUS guard
+//!   - the top-bar island (mac-island), which then also shows the volume level
 //!
 //! What is not in Rust yet (Control Center, the notification banners, touchpad gestures and
-//! Task View, the desktop widgets and the top-bar island) runs in one Python host: the Python
+//! Task View, the desktop widgets) runs in one Python host: the Python
 //! cc-tray started with `--rest`, kept at ~/.local/share/bobw/python/cc-tray. It ends when this
 //! program ends. See rust/PLAN.md.
 
@@ -19,7 +20,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bobw::status_icon::StatusIcon;
-use bobw::{a11y_guard, blueman_blocker, fifo, paths, theme, volume_hud, warn};
+use bobw::{a11y_guard, blueman_blocker, fifo, island, paths, theme, volume_hud, warn};
 use glib::{Variant, VariantTy};
 use gtk::prelude::*;
 
@@ -366,8 +367,20 @@ fn main() {
             bt();
         });
     }
-    let _hud = volume_hud::host();
+    let hud = volume_hud::host();
     let _blocker = blueman_blocker::start();
     start_python_host();
+    // a few seconds in, as the widgets and the island always started: the desktop is up by then
+    let hosted: Rc<RefCell<Option<island::Hosted>>> = Rc::default();
+    let h = hosted.clone();
+    let popup = hud.as_ref().map(|h| h.popup.clone());
+    glib::timeout_add_seconds_local_once(3, move || {
+        let island = island::host();
+        if let (Some(island), Some(popup)) = (&island, &popup) {
+            popup.set_island(island.island.clone());
+        }
+        *h.borrow_mut() = island;
+    });
     gtk::main();
+    drop(hud); // held (with its D-Bus name) for the life of the program
 }

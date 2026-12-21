@@ -1,4 +1,4 @@
-//! Link to the top-bar island (mac-island) in another process.
+//! Link to the top-bar island (mac-island) when it runs in another process.
 //!
 //! Same as `Link` in mac-island: org.gtk.Actions `Activate` on /local/bobw/Island with the
 //! actions "level" (sds: kind, value, icon) and "announce" (ssss: icon, colour, title, body).
@@ -12,8 +12,7 @@ use glib::{ToVariant, Variant};
 
 use crate::paths;
 
-pub const APP_ID: &str = "local.bobw.Island";
-pub const PATH: &str = "/local/bobw/Island";
+use super::{APP_ID, PATH};
 
 pub struct Link {
     up: Arc<AtomicBool>,

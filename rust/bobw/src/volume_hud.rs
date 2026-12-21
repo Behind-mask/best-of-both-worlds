@@ -64,6 +64,7 @@ struct State {
     built: Option<Built>,
     timer: Option<glib::SourceId>,
     link: Option<island::Link>,
+    island: Option<Rc<island::Island>>, // the island in this same process (cc-tray)
 }
 
 /// The popup and its key pipe.
@@ -90,6 +91,11 @@ impl Popup {
         }) {
             crate::warn!("no key pipe: {e}");
         }
+    }
+
+    /// The island runs in this process: the level shows there (instead of over D-Bus).
+    pub fn set_island(&self, island: Rc<island::Island>) {
+        self.0.borrow_mut().island = Some(island);
     }
 
     pub fn do_action(&self, action: &str) {
@@ -150,13 +156,17 @@ impl Popup {
         let (vol, muted) = get_volume();
         {
             let st = self.0.borrow();
-            if let Some(link) = &st.link {
-                if link.level("volume", if muted { 0.0 } else { vol as f64 }, None) {
-                    if let Some(b) = &st.built {
-                        b.win.hide();
-                    }
-                    return;
+            let value = if muted { 0.0 } else { vol as f64 };
+            let shown = match (&st.island, &st.link) {
+                (Some(island), _) => island.level("volume", value, None),
+                (None, Some(link)) => link.level("volume", value, None),
+                (None, None) => false,
+            };
+            if shown {
+                if let Some(b) = &st.built {
+                    b.win.hide();
                 }
+                return;
             }
         }
         let on = if muted { 0 } else { (vol as f64 / 100.0 * SEGMENTS as f64).round() as usize };

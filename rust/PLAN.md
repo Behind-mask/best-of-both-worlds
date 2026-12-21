@@ -111,7 +111,7 @@ Crate choices:
 Rust process. So while the move is going on:
 
 1. The Rust `cc-tray` does what is already ported (tray icons, the AT_SPI_BUS guard, the volume
-   popup, the Blueman blocker; more as they are ported).
+   popup, the Blueman blocker, the island; more as they are ported).
 2. It starts **one** Python host for everything not yet ported: the Python `cc-tray` with
    `--rest`, kept at `~/.local/share/bobw/python/cc-tray`. With `--rest` the Python one shows no
    tray icons and skips the pieces the Rust one already has (each piece also steps aside on its
@@ -125,9 +125,21 @@ Rust process. So while the move is going on:
 If the Rust build fails or the user declines installing Rust, the installer leaves the Python
 scripts in place exactly as before.
 
-Python callers of a ported helper: `mac-notify` and `volume-hud` load `~/.local/bin/mac-island`
-as Python source to get the island link. When `mac-island` is ported, they must use the D-Bus
-link directly (copy `Link` into them) in the same change.
+Python callers of a ported helper must not load it as a Python module any more. Done for the
+island: `mac-notify` and `volume-hud` used to load `~/.local/bin/mac-island` as Python source
+for its link; they now carry their own small D-Bus `IslandLink`.
+
+The Rust island gets meetings from a file: the Calendar widget (still Python) writes the timed
+events of the next two days to `~/.cache/desktop-widgets/upcoming.json` whenever it reads its
+calendars, and touches it every 15 minutes. When the file is older than that (the widget is
+off), the island runs `desktop-widgets --upcoming` once per 15 minutes, which reads the
+calendars and writes the file, as the Python island read the calendars itself. When the widgets
+are ported, the island reads the events in-process again.
+
+**Restarting a helper by hand:** start it inside the login session (for example through
+Thunar's `org.xfce.FileManager.Execute` over D-Bus), not from a terminal of another app's
+session scope. Outside the session, polkit refuses NetworkManager's Wi-Fi scan
+("not authorized"), and Control Center's Wi-Fi list stops scanning.
 
 ## Order
 
@@ -136,9 +148,10 @@ Always-running processes first, biggest saving first:
 1. **`cc-tray` host** with its Wi-Fi and Bluetooth icons, the AT_SPI_BUS guard, `volume-hud`
    and `blueman-tray-blocker`. *(done: `rust/cc-tray`, `rust/volume-hud`,
    `rust/blueman-tray-blocker`, `rust/bobw`)*
-2. `mac-island` (needs MPRIS, cairo pill, EWMH full-screen check; reads meetings from the
-   Calendar widget — until the widgets are ported, over a small D-Bus call or the widget's
-   events file).
+2. **`mac-island`**: MPRIS, the cairo pill, top bar and full-screen check over EWMH
+   (x11rb, no Wnck), meetings from the Calendar widget's file. *(done: `rust/bobw/src/island/`,
+   `rust/mac-island`; hosted in the Rust `cc-tray`, which now shows the volume level in the
+   island in-process)*
 3. `mac-notify` (Notifications server, banners, UPower/NM/BlueZ messages). Also its systemd
    service path. Removes the separate 75 MB process when it runs on its own.
 4. `control-center` (largest UI; tiles, drag to rearrange, MPRIS, brightness, rotation lock).
@@ -216,3 +229,29 @@ What this says:
   Python host, and when the host is gone (after step 6) the ~70 MB of private Python memory
   and its CPU go with it. `mac-notify` (step 3) also removes its own separate ~50–75 MB
   process.
+
+### After step 2 (the island in Rust)
+
+Same conditions as above (separate test display, 60 s to settle, 90 s measured, nothing playing):
+
+| | PSS | Private dirty | CPU idle |
+| --- | --- | --- | --- |
+| Python `cc-tray`, everything hosted (Python island) | 87 MB | 68 MB | 2.3 % |
+| Rust `cc-tray` (icons, volume popup, Blueman blocker, AT_SPI guard, **island**) | 24 MB | 13 MB | 0.28 % |
+| Python host (`--rest`: Control Center, gestures, widgets, banners) | 69 MB | 60 MB | 1.7 % |
+| Rust + Python host together | 93 MB | 73 MB | 1.9 % |
+
+The island costs the Rust process almost nothing (13 MB of its own before and after), and the
+Python host is 8 MB smaller without it. The two together now use about 5 MB more than the
+all-Python process (the second GTK process), down from about 7 MB after step 1, and somewhat less
+CPU. On the desktop after the switch: Rust `cc-tray` 43 MB RSS / 15 MB PSS / 12 MB private,
+0.4 % CPU; the Python host 137 MB RSS / 91 MB PSS / 78 MB private, 1.0 % CPU (with Control
+Center opened during the session).
+
+Behaviour checked side by side with the Python island on a test display (same pictures): the
+volume level, a charger message, the timer in the pill, the opened view with the next meeting
+and the timer, media from a test MPRIS player (cover, bars, progress, Play/Pause reaching the
+player), `--timer`, `--cancel-timer`, `--quit`. On the desktop: the volume keys and
+`mac-notify`'s brightness level show in the island. One difference: `mac-island --timer x`
+crashed the Python island's command handler (`printerr` does not exist in PyGObject) and the
+command hung; the Rust one prints "--timer needs minutes" and exits with status 1.

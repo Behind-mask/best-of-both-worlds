@@ -16,7 +16,7 @@
 # autostart entries start a little later and step aside when this one already has them.
 #
 # While the helpers move to Rust (rust/PLAN.md), the Rust cc-tray shows the icons, hosts the
-# volume popup and the blueman tray blocker, and starts this script with --rest for
+# volume popup, the blueman tray blocker and the island, and starts this script with --rest for
 # everything else: then this one shows no icons and leaves those pieces to the Rust one.
 import os, stat, subprocess, sys
 import importlib.machinery, importlib.util
@@ -227,7 +227,8 @@ def host_widgets(extras):
     widgets = host('desktop widgets', lambda: load('desktop_widgets',
                                                    os.path.join(BIN, 'desktop-widgets')).host())
     extras.append(widgets)
-    extras.append(host('island', lambda: host_island(widgets)))
+    if '--rest' not in sys.argv[1:]:          # the Rust cc-tray has the island
+        extras.append(host('island', lambda: host_island(widgets)))
     return False
 
 
