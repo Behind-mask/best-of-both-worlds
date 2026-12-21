@@ -196,7 +196,8 @@ Always-running processes first, biggest saving first:
    done: `rust/touch-to-laptop`, a program of its own on x11rb with no toolkit; it still runs
    `xrandr`, `xinput`, `xfconf-query` and `xfce4-panel` as the Python one did `auto-rotate` done:
    `rust/auto-rotate`, GIO for D-Bus and the main loop, window places over X as libwnck does
-   it, no toolkit. `power-key-watch` done: `rust/power-key-watch`, x11rb only.)*
+   it, no toolkit. `power-key-watch` and `dock-preview-center` done: `rust/power-key-watch`,
+   `rust/dock-preview-center`, x11rb only. Step 9 is complete.)*
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
     `app-uninstall`, `touch-text-boxes`.
@@ -681,3 +682,24 @@ the power key did nothing until the next login; the Rust one carries on.
 
 `lock-screen-undo` found the watcher by looking for a `python3` process; it now stops it by its
 path, which finds either.
+
+### After step 9: dock-preview-center
+
+Started fresh on a test display, 5 s to settle, then 20 s measured (both sleep until X reports
+a window shown, resized or closed):
+
+| | RSS | PSS | Private dirty | CPU |
+| --- | --- | --- | --- | --- |
+| Python `dock-preview-center` | 16 MB | 8 MB | 7 MB | 0.00 % |
+| Rust `dock-preview-center` | 3 MB | 1 MB | 0.2 MB | 0.00 % |
+
+On the desktop after the switch: 2.5 MB RSS (the Python one: 9 MB with 6 MB more in swap).
+
+Behaviour checked against the Python one on a test display 3840 wide with RandR monitors, the
+test script making the dock's popups (override-redirect, class `wrapper-2.0`) and moving the
+pointer: a popup centred over the pointer, re-centred on the same spot when it grows (not on
+where the pointer went), left alone when the dock moves it at the same width or the change is
+2 pixels or less, kept 4 pixels inside the left and right edges of its monitor, a point outside
+every monitor using the whole screen, a monitor added while running (read again), and other
+programs' popups, narrow ones, ones not near the bottom, normal windows and short ones left
+alone; 20 popups shown and closed at once did not upset it. Every popup ended in the same place.

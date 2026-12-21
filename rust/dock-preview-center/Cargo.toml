@@ -1,0 +1,10 @@
+[package]
+name = "dock-preview-center"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Plain X11, no toolkit: it stays small.
+[dependencies]
+x11rb.workspace = true
+libc.workspace = true
