@@ -110,8 +110,9 @@ Crate choices:
 `cc-tray` hosts most of the always-running helpers, and Python modules cannot be loaded into a
 Rust process. So while the move is going on:
 
-1. The Rust `cc-tray` does what is already ported (tray icons, the AT_SPI_BUS guard, the volume
-   popup, the Blueman blocker, the island, the notification banners; more as they are ported).
+1. The Rust `cc-tray` does what is already ported (tray icons, the AT_SPI_BUS guard, Control
+   Center, the volume popup, the Blueman blocker, the island, the notification banners; more as
+   they are ported).
 2. It starts **one** Python host for everything not yet ported: the Python `cc-tray` with
    `--rest`, kept at `~/.local/share/bobw/python/cc-tray`. With `--rest` the Python one shows no
    tray icons and skips the pieces the Rust one already has (each piece also steps aside on its
@@ -157,8 +158,11 @@ Always-running processes first, biggest saving first:
    `rust/mac-notify`; hosted in the Rust `cc-tray` while the banners are switched on, otherwise
    the same binary is the `xfce4-notifyd.service` override, with the same takeover from the
    stock daemon, pid file and signals)*
-4. `control-center` (largest UI; tiles, drag to rearrange, MPRIS, brightness, rotation lock).
-   After this the Python host no longer needs libnm.
+4. **`control-center`**: the tiles, Edit Controls (drag, resize, remove, the same layout file),
+   Now Playing with the cover and its blurred backdrop, the sliders, the Wi-Fi and Bluetooth
+   lists. *(done: `rust/bobw/src/control_center/`, `rust/control-center`; hosted in the Rust
+   `cc-tray`, which also reads `control-center.fifo` for `cc-open`. The Python host no longer
+   loads libnm.)*
 5. `mac-gestures` (touchpad gestures, Task View).
 6. `desktop-widgets` (System, Calendar, storage scan). After this the Python host is gone.
 7. `touch-gestures` with `tablet.py` and `swipe.py` (second-largest always-running process).
@@ -283,3 +287,36 @@ critical, replaced, image-data and action-button banners, the hover cross, and D
 a click on the banner (default action), the cross area, the timeout and `CloseNotification` come
 in the same order with the same ids and reasons. Hosted in `cc-tray`: the brightness level shows
 in the island and a separate `mac-notify` steps aside ("already running", status 0).
+
+### After step 4 (Control Center in Rust)
+
+Same conditions (separate test display and session bus, a throwaway home with only the
+Python scripts, so the Python host has nothing else to host; Control Center opened and closed
+three times, then 30 s measured):
+
+| | PSS | Private dirty |
+| --- | --- | --- |
+| Python host with Control Center (before) | 46 MB | 38 MB |
+| Python host without it, no libnm (after) | 29 MB | 26 MB |
+| Rust `cc-tray` before opening the Control Center / after opening it 3 times | 20 → 22 MB | 12 → 14 MB |
+
+So the Control Center costs the Rust process about 2 MB, and the Python host is 12 MB smaller:
+about 10 MB less in all. On the desktop after the switch (with your layout, gestures and
+widgets still in the Python host): Rust `cc-tray` 48 MB RSS / 17 MB PSS / 13 MB private,
+0.2 % CPU; the Python host 119 MB RSS / 70 MB PSS / 60 MB private, 0.6 % CPU.
+
+Start-up when it runs on its own (no `cc-tray`), from the command to the window on screen,
+five runs after one warm-up: Python 250–456 ms (about 260 typical), Rust 63–289 ms (about 120
+typical); most of what is left is the three `pactl` calls for the volume. Hosted in `cc-tray`
+it opens in 40–370 ms on the desktop (the first open after a restart is the slowest).
+
+Behaviour checked side by side with the Python one on two test displays (same pictures apart
+from where the sliding song title is at that moment): the main view with Now Playing from a
+test player (cover, blurred backdrop within 1 step per colour of Pillow's, the sliding title,
+Play/Pause reaching the player), the Wi-Fi list and its options, the Bluetooth list with the
+live search, dark mode with the album-cover size and small and tall tiles, a hand-written
+layout file, and Edit Controls: dragging a control, a corner click to the next size and
+removing one save the same `layout.json`, byte for byte. `pack` and `arrange` give the same
+results as Python's on 400 random layouts (`cargo test`, with `BOBW_LAYOUT_CASES` pointing at
+the cases). Hosted: `cc-open` opens and closes it through the pipe, and a separate
+`control-center --bt` hands its request to `cc-tray` and exits.

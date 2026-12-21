@@ -6,6 +6,7 @@
 pub mod a11y_guard;
 pub mod autostart;
 pub mod blueman_blocker;
+pub mod control_center;
 pub mod fifo;
 pub mod island;
 pub mod notify;

@@ -16,14 +16,15 @@
 # autostart entries start a little later and step aside when this one already has them.
 #
 # While the helpers move to Rust (rust/PLAN.md), the Rust cc-tray shows the icons, hosts the
-# volume popup, the blueman tray blocker, the notification banners and the island, and starts
-# this script with --rest for everything else: then this one shows no icons and leaves those
-# pieces to the Rust one.
+# Control Center, the volume popup, the blueman tray blocker, the notification banners and the
+# island, and starts this script with --rest for everything else: then this one shows no icons
+# and leaves those pieces to the Rust one.
 import os, stat, subprocess, sys
 import importlib.machinery, importlib.util
 import gi
 gi.require_version('Gtk', '3.0'); gi.require_version('NM', '1.0')
-from gi.repository import Gtk, Gdk, GLib, Gio, NM
+from gi.repository import Gtk, Gdk, GLib, Gio
+NM = None                # libnm, loaded only for the Wi-Fi icon (not with --rest)
 
 BIN = os.path.expanduser('~/.local/bin')
 CC = os.path.join(BIN, 'control-center')
@@ -105,6 +106,8 @@ class WifiIcon:
         self.icon = Gtk.StatusIcon(); self.icon.set_name('cc-wifi'); self.icon.set_title('Wi-Fi')
         self.icon.connect('activate', lambda i: open_view('wifi', i))
         self.icon.connect('popup-menu', lambda i, b, t: open_view('wifi', i))
+        global NM
+        from gi.repository import NM
         self.client = NM.Client.new(None)
         for sig in ('notify::wireless-enabled', 'notify::primary-connection', 'notify::state',
                     'notify::activating-connection', 'device-added', 'device-removed'):
@@ -297,9 +300,9 @@ def main():
         # redraw icons in the right color when light/dark mode changes
         Gtk.Settings.get_default().connect('notify::gtk-theme-name',
                                            lambda *a: (wifi.update(), bt.update()))
-    extras.append(host('Control Center', host_control_center))
     if not rest:
-        extras += [host('volume popup', host_volume_hud),
+        extras += [host('Control Center', host_control_center),
+                   host('volume popup', host_volume_hud),
                    host('blueman tray blocker', lambda: load('blueman_tray_blocker',
                                                              os.path.join(BIN, 'blueman-tray-blocker')).start())]
     # gestures before the widgets: Task View wants to set up Wnck first

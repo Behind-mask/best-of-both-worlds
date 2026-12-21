@@ -3,6 +3,8 @@
 //! Uses D-Bus (NetworkManager, BlueZ): no polling of command-line tools.
 //!
 //! To save memory and start-up time this one always-running process also hosts:
+//!   - the Control Center itself (so it opens at once), also reachable through
+//!     $XDG_RUNTIME_DIR/control-center.fifo (see cc-open)
 //!   - the volume popup (volume-hud, fed by volume-key through its pipe)
 //!   - the Blueman tray blocker (holds org.blueman.Tray)
 //!   - the AT_SPI_BUS guard
@@ -10,7 +12,7 @@
 //!   - the top-bar island (mac-island), which then also shows the volume and brightness levels
 //!     and the charger, Bluetooth and Wi-Fi messages
 //!
-//! What is not in Rust yet (Control Center, touchpad gestures and
+//! What is not in Rust yet (touchpad gestures and
 //! Task View, the desktop widgets) runs in one Python host: the Python
 //! cc-tray started with `--rest`, kept at ~/.local/share/bobw/python/cc-tray. It ends when this
 //! program ends. See rust/PLAN.md.
@@ -22,20 +24,22 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bobw::status_icon::StatusIcon;
-use bobw::{a11y_guard, blueman_blocker, fifo, island, notify, paths, theme, volume_hud, warn};
+use bobw::{a11y_guard, blueman_blocker, control_center, island, notify, paths, theme, volume_hud, warn};
 use glib::{Variant, VariantTy};
 use gtk::prelude::*;
 
 const SIZE: i32 = 16;
 
-fn cc_fifo() -> std::path::PathBuf {
-    paths::runtime_dir().join("control-center.fifo")
+thread_local! {
+    /// The hosted Control Center (None: start it as its own program).
+    static CC: RefCell<Option<Rc<control_center::App>>> = const { RefCell::new(None) };
 }
 
-/// Open the Control Center: hand the request to the one hosted in the Python host (through
-/// its pipe, like cc-open), or start control-center itself when nobody reads the pipe.
+/// Open the Control Center: the hosted one, or else control-center itself (which hands the
+/// request to whichever Control Center already runs).
 fn open_cc(args: &[String]) {
-    if fifo::send_line(&cc_fifo(), &args.join(" ")).is_ok() {
+    if let Some(app) = CC.with(|c| c.borrow().clone()) {
+        app.handle(args);
         return;
     }
     if let Err(e) = Command::new(paths::helper("control-center")).args(args).spawn() {
@@ -369,6 +373,8 @@ fn main() {
             bt();
         });
     }
+    let cc = control_center::host();
+    CC.with(|c| *c.borrow_mut() = cc);
     let hud = volume_hud::host();
     let _blocker = blueman_blocker::start();
     let banners = notify::host();
