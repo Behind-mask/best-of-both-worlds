@@ -180,7 +180,13 @@ Always-running processes first, biggest saving first:
    reminders with the chime), the storage scan and the Widgets window. *(done:
    `rust/bobw/src/widgets/`, `rust/desktop-widgets`; hosted in the Rust `cc-tray` while the
    widgets are switched on. The Python host is no longer started.)*
-7. `touch-gestures` with `tablet.py` and `swipe.py` (second-largest always-running process).
+7. **`touch-gestures`** with `tablet.py` and `swipe.py`: the XInput 2.2 touch grab (x11rb),
+   the gesture recognizer, press-and-hold ring and Back arrow, double-tap skipping in video
+   players, posture from the accelerometer, tablet mode (Xfconf DPI and bar sizes, windows
+   filling the screen through libwnck), the touch keyboard's auto-show and button, and swipe
+   typing on Onboard with its word list. *(done: `rust/bobw/src/touch/`, `rust/touch-gestures`.
+   `onboard-keys` stays Python: it runs Onboard's own layout code, once per keyboard size.
+   `tablet.py` stays for `touch-gestures-undo`, which uses it to put the settings back.)*
 8. `topbar-push`, `topbar-buttons-filter`, `fullscreen-edges`, `teams-fix` (pure X11, small,
    good x11rb exercises; can be done in parallel).
 9. `touch-to-laptop`, `auto-rotate`, `power-key-watch`, `dock-preview-center`.
@@ -414,3 +420,46 @@ Differences on purpose:
 - the 15-minute calendar refresh stops when the Calendar widget is switched off (the Python
   timer kept running; the island's `--upcoming` covers that case);
 - the wallpaper path is read from Xfconf over D-Bus instead of running `xfconf-query`.
+
+### After step 7 (touchscreen gestures in Rust)
+
+`touch-gestures` started fresh on a test display (its own home, settings daemon and a fake
+accelerometer), 30 s to settle, then 30 s measured:
+
+| | RSS | PSS | Private dirty | CPU |
+| --- | --- | --- | --- | --- |
+| Python `touch-gestures` | 115 MB | 55 MB | 30 MB | 0.17 % |
+| Rust `touch-gestures` | 84 MB | 32 MB | 11 MB | 0.07 % |
+
+On the desktop after the switch: 40 MB RSS / 17 MB PSS / 12 MB private, 0.2 % CPU (the Python
+one it replaced had 6 MB of its 29 MB private in memory and 23 MB pushed out to swap). The idle
+CPU is the once-a-second accelerometer check, which both do. Swipe typing's word decoder, the
+slow part, runs about 12 times faster (1,500 paths: 1.9 s against about 22 s).
+
+Behaviour checked against the Python one:
+- the gesture recognizer gives the same calls in the same order, to the last digit, for 12,000
+  random touch scripts (taps, holds, every edge, edge swipes along the edge and turned back,
+  2, 3 and 4 fingers, the touch keyboard, double taps, tablet mode on and off): about 130,000
+  lines of output, identical; the posture rules are the same code;
+- the swipe-typing decoder gives the same four words, in the same order, for 1,500 paths over
+  a QWERTY layout (Python's compensated `sum()` is reproduced so scores match to the bit);
+- end to end on a private Xorg with a fake touchscreen (`xf86-input-inputtest`), the dummy
+  video driver, xfwm4, a probe app with a text box and a window of class `mpv`: the same
+  clicks, keys and pipe messages reach the apps and mac-gestures, and the logs are the same,
+  for a tap, press and hold (right-click), a drag, the left edge (Control Center), the right
+  edge (Back, and cancelled), the top edge (top bar, and Control Center from the right
+  quarter), the bottom edge (dock, Task View), 3 fingers up, down and sideways with the
+  switcher steps, 4 fingers sideways, a pinch and a two-finger scroll (left to the app),
+  double taps in the player (skip back, skip forward, middle left alone) and the mouse
+  bringing the pointer back;
+- tablet mode (fake accelerometer folded, then unfolded): the same DPI and bar sizes saved
+  and set, both windows filling the screen, the keyboard button shown, the keyboard mode file,
+  the left edge as Back, the top edge as Control Center, Home from the bottom edge, and
+  everything put back on unfolding;
+- swipe typing with Onboard (your Onboard settings): the keys found (26 letters), "hello"
+  swiped and typed with the same suggestions. A second word swiped right after the first
+  was typed by Rust every time; the Python one sometimes handed it to Onboard instead
+  (Onboard still lit the keys just typed when Python looked).
+
+`onboard-keys` stays Python: it is Onboard's own layout code, run once per keyboard size.
+`tablet.py` stays installed for `touch-gestures-undo`, which uses it to put the settings back.

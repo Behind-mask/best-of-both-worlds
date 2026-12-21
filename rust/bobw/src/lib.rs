@@ -16,6 +16,7 @@ pub mod paths;
 pub mod pyjson;
 pub mod status_icon;
 pub mod theme;
+pub mod touch;
 pub mod volume_hud;
 pub mod widgets;
 

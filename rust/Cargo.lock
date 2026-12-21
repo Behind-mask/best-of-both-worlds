@@ -880,6 +880,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "touch-gestures"
+version = "0.1.0"
+dependencies = [
+ "bobw",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"

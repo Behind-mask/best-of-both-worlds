@@ -44,6 +44,8 @@ crate::dl_table!(Lib, "libwnck-3.so.0", {
     wnck_window_unminimize: fn(P, u32) -> ();
     wnck_window_maximize: fn(P) -> ();
     wnck_window_unmaximize: fn(P) -> ();
+    wnck_window_is_above: fn(P) -> c_int;
+    wnck_window_get_transient: fn(P) -> P;
 });
 
 static LIB: OnceLock<Option<Lib>> = OnceLock::new();
@@ -60,6 +62,7 @@ pub const TYPE_NORMAL: c_int = 0;
 pub const TYPE_DIALOG: c_int = 3;
 const CLIENT_TYPE_PAGER: c_int = 2;
 const GRAVITY_STATIC: c_int = 10;
+const GRAVITY_NORTHWEST: c_int = 1;
 const MASK_ALL: c_int = 1 | 2 | 4 | 8; // X, Y, WIDTH, HEIGHT
 
 /// A libwnck object, kept alive (referenced) for as long as it is held, as PyGObject did.
@@ -132,6 +135,11 @@ impl Screen {
             obj((lib().wnck_screen_get_default)()).map(Screen)
         }
     }
+    /// The default screen, libwnck left to say it acts for an application (as PyGObject
+    /// programs that never set the client type do).
+    pub fn get_default_app() -> Option<Screen> {
+        unsafe { obj((lib().wnck_screen_get_default)()).map(Screen) }
+    }
     pub fn force_update(&self) {
         unsafe { (lib().wnck_screen_force_update)(self.p()) }
     }
@@ -193,6 +201,17 @@ impl Window {
     /// Move and resize, the frame's outside corner kept where asked (static gravity).
     pub fn set_geometry(&self, x: i32, y: i32, w: i32, h: i32) {
         unsafe { (lib().wnck_window_set_geometry)(self.p(), GRAVITY_STATIC, MASK_ALL, x, y, w, h) }
+    }
+    /// Move and resize, the frame's top-left corner where asked (north-west gravity).
+    pub fn set_geometry_nw(&self, x: i32, y: i32, w: i32, h: i32) {
+        unsafe { (lib().wnck_window_set_geometry)(self.p(), GRAVITY_NORTHWEST, MASK_ALL, x, y, w, h) }
+    }
+    pub fn is_above(&self) -> bool {
+        unsafe { (lib().wnck_window_is_above)(self.p()) != 0 }
+    }
+    /// The window this one is a dialog of.
+    pub fn transient(&self) -> Option<Window> {
+        obj(unsafe { (lib().wnck_window_get_transient)(self.p()) }).map(Window)
     }
     pub fn window_type(&self) -> c_int {
         unsafe { (lib().wnck_window_get_window_type)(self.p()) }

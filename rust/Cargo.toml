@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["bobw", "cc-tray", "volume-hud", "blueman-tray-blocker", "mac-island", "mac-notify", "control-center", "mac-gestures", "desktop-widgets"]
+members = ["bobw", "cc-tray", "volume-hud", "blueman-tray-blocker", "mac-island", "mac-notify", "control-center", "mac-gestures", "desktop-widgets", "touch-gestures"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,7 +14,7 @@ gtk-sys = "0.18"
 gdk = "0.18"
 gio = "0.18"
 glib = "0.18"
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["xinput", "xtest", "xfixes", "randr"] }
 libc = "0.2"
 pango = "0.18"
 pangocairo = "0.18"

@@ -98,6 +98,41 @@ fn value(v: &Value, indent: usize, level: usize, out: &mut String) {
     }
 }
 
+fn flat(v: &Value, out: &mut String) {
+    match v {
+        Value::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                flat(x, out);
+            }
+            out.push(']');
+        }
+        Value::Object(o) => {
+            out.push('{');
+            for (i, (k, x)) in o.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                string(k, out);
+                out.push_str(": ");
+                flat(x, out);
+            }
+            out.push('}');
+        }
+        v => value(v, 0, 0, out),
+    }
+}
+
+/// Like json.dumps(v) with no indent: all on one line, ", " and ": " between items.
+pub fn dumps_flat(v: &Value) -> String {
+    let mut out = String::new();
+    flat(v, &mut out);
+    out
+}
+
 pub fn dumps(v: &Value, indent: usize) -> String {
     let mut out = String::new();
     value(v, indent, 0, &mut out);
