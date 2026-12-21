@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["bobw", "cc-tray", "volume-hud", "blueman-tray-blocker", "mac-island", "mac-notify", "control-center", "mac-gestures", "desktop-widgets", "touch-gestures", "topbar-push"]
+members = ["bobw", "cc-tray", "volume-hud", "blueman-tray-blocker", "mac-island", "mac-notify", "control-center", "mac-gestures", "desktop-widgets", "touch-gestures", "topbar-push", "topbar-buttons-filter"]
 
 [workspace.package]
 version = "0.1.0"

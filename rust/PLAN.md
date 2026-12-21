@@ -189,7 +189,8 @@ Always-running processes first, biggest saving first:
    `tablet.py` stays for `touch-gestures-undo`, which uses it to put the settings back.)*
 8. `topbar-push`, `topbar-buttons-filter`, `fullscreen-edges`, `teams-fix` (pure X11, small,
    good x11rb exercises; can be done in parallel). *(`topbar-push` done: `rust/topbar-push`, a
-   program of its own on x11rb with no toolkit, so it stays tiny.)*
+   program of its own on x11rb with no toolkit, so it stays tiny. `topbar-buttons-filter` done
+   the same way: `rust/topbar-buttons-filter`.)*
 9. `touch-to-laptop`, `auto-rotate`, `power-key-watch`, `dock-preview-center`.
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
@@ -493,3 +494,34 @@ the number of fade frames the recorder happened to catch differs):
 - the panel restarting (window gone, a new one), unmapped and mapped again;
 - two screens (Xvfb monitors), each with its own bar reserving only its own screen's strip;
 - SIGTERM and SIGINT, shown and hidden: the bar is left visible and the strip freed.
+
+### After step 8: topbar-buttons-filter
+
+Started fresh on a test display with a top bar holding the buttons and app menu slots, 20 s to
+settle, then 30 s measured:
+
+| | RSS | PSS | Private dirty | CPU |
+| --- | --- | --- | --- | --- |
+| Python `topbar-buttons-filter` | 15 MB | 7 MB | 6 MB | 0.00 % |
+| Rust `topbar-buttons-filter` | 3 MB | 1 MB | 0.2 MB | 0.00 % |
+
+On the desktop after the switch: 2.7 MB RSS / 0.7 MB PSS / 0.2 MB private, 0.10 % CPU over a
+minute while in use (the Python one: 9 MB RSS with 5 MB in swap, 0.20 %). With two screens the
+app-name label loads libX11 and libXft (as the Python one always did) to draw its text, which
+adds a few MB then.
+
+Behaviour checked against the Python one on a test display with two screens (Xvfb monitors),
+two fake top bars whose button and app menu slots are named by fake `wrapper-2.0` plugin
+processes (in a private process namespace, so the desktop's real plugins were never seen),
+and a small window manager in the test script that logs every activation request. The
+results were the same at every step: which bar's buttons are hidden (no maximized window,
+an app drawing its own buttons, a minimized one), the activation sent when the pointer
+enters a bar's buttons or app menu (window, source, time), the app-name label over the other
+screen's app menu, pixel for pixel (Roboto bold through Xft, names from the .desktop files or
+the WM class), the panel restarting, and the buttons put back on SIGTERM.
+
+One difference, on purpose: a maximized window shown on all workspaces now counts. The
+Python one meant to count it (`desk != 0xFFFFFFFF`), but Xlib returns 32-bit properties
+sign-extended, so the comparison never matched and such windows were skipped. The same
+holds for `topbar-push`'s Rust version (windows on all workspaces are pushed and slide like
+the others).
