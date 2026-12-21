@@ -189,8 +189,9 @@ Always-running processes first, biggest saving first:
    `tablet.py` stays for `touch-gestures-undo`, which uses it to put the settings back.)*
 8. `topbar-push`, `topbar-buttons-filter`, `fullscreen-edges`, `teams-fix` (pure X11, small,
    good x11rb exercises; can be done in parallel). *(`topbar-push` done: `rust/topbar-push`, a
-   program of its own on x11rb with no toolkit, so it stays tiny. `topbar-buttons-filter` and
-   `fullscreen-edges` done the same way: `rust/topbar-buttons-filter`, `rust/fullscreen-edges`.)*
+   program of its own on x11rb with no toolkit, so it stays tiny. `topbar-buttons-filter`,
+   `fullscreen-edges` and `teams-fix` done the same way: `rust/topbar-buttons-filter`,
+   `rust/fullscreen-edges`, `rust/teams-fix`. Step 8 is complete.)*
 9. `touch-to-laptop`, `auto-rotate`, `power-key-watch`, `dock-preview-center`.
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
@@ -552,3 +553,37 @@ call view (the call view gets the focus back), full screen ended meanwhile, a mi
 full-screen window, and two screens (only back in the same screen gives the focus back).
 One small change: when nothing is full screen it also wakes for events that came in while it
 was asking the X server something (the Python one could sleep past those until the next one).
+
+### After step 8: teams-fix
+
+Started fresh on a test display, 10 s to settle, then 30 s measured (both sleep until X reports
+a change):
+
+| | RSS | PSS | Private dirty | CPU |
+| --- | --- | --- | --- | --- |
+| Python `teams-fix` | 14 MB | 7 MB | 6 MB | 0.00 % |
+| Rust `teams-fix` | 3 MB | 1 MB | 0.2 MB | 0.00 % |
+
+On the desktop after the switch: 2.7 MB RSS / 0.7 MB PSS / 0.2 MB private (the Python one:
+10 MB RSS with 7 MB in swap). The user's Teams settings were already right and were left
+untouched.
+
+Behaviour checked against the Python one:
+- the settings files at login, for 13 cases (no Teams, no config.json yet, other keys with
+  non-ASCII text, floats and big numbers, already right in either key order, broken JSON, a
+  list, `isFullScreen` true / 1 / "yes" / false / 0.0 / {} / missing, a bare string): the same
+  files rewritten, byte for byte the same (through `pyjson`, shared with bobw by path);
+- the windows, with the test script as a small window manager applying and logging every
+  state change asked of it and every re-map: another app full screen (left alone), Teams'
+  main window full screen (left alone, it is yours to choose), the call pop-up arriving full
+  screen without a frame (taken out of full screen, given a frame and mapped again, once only),
+  the on-top call window maximized or full screen (put back), the main window without a
+  title bar while not maximized (maximized and put back after a second), and asking for no
+  frame itself or minimized (left alone): the same requests in the same order.
+
+One difference, on purpose: the title-bar repair is tried again 10 s after the last try while
+the window still has none, as the Python one's comment says. The Python one never got to the
+second try: the window manager's answers to its own repair came in while it was busy, Xlib
+queued them, and it then slept with nothing due (the same as in `fullscreen-edges`). Two
+crashes are gone too: a `screenSharing` setting that is not a dictionary is left alone, and
+Motif hints shorter than five numbers are read as zeros.
