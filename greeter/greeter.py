@@ -10,6 +10,7 @@ locked (light-locker asks LightDM for a greeter with the lock hint).
                           show it in a normal window with a pretend LightDM
 """
 import glob
+import json
 import math
 import os
 import subprocess
@@ -373,10 +374,85 @@ def lid_closed():
     return False
 
 
-def main_monitor(display, mons):
-    """The screen that gets the clock, picture and password box: the primary one, unless
-    the lid is closed and a monitor is attached. The login/lock screen runs on a fresh X
-    server where the laptop screen is still on (and usually primary) behind the lid."""
+# The desktop (touch-to-laptop, mac-lock) writes its screen layout here: which screens are
+# on, where, turned which way, and which one is the main one.
+SESSION_LAYOUT = '/var/lib/bobw-greeter/screens.json'
+
+
+def run(*a):
+    try:
+        return subprocess.run(a, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def connected_outputs():
+    r = run('xrandr', '--query')
+    return sorted(l.split()[0] for l in (r.stdout if r else '').splitlines()
+                  if not l.startswith(' ') and ' connected' in l)
+
+
+def apply_session_layout():
+    """Set the screens up as the desktop had them when it was locked, so the password
+    box is where the user is looking: this X server starts with every screen on, side by
+    side, the laptop screen first (lit even behind a folded or closed lid). Used only when
+    the same screens are plugged in and the lid is as it was. Returns the main screen's
+    name, or None when the layout was not used."""
+    try:
+        with open(SESSION_LAYOUT) as f:
+            data = json.load(f)
+        on = data['on']
+        if data['connected'] != connected_outputs() or bool(data['lid_closed']) != lid_closed() \
+                or not on:
+            return None
+        cmd = ['xrandr']
+        for n in data['connected']:
+            if n not in on:
+                cmd += ['--output', n, '--off']
+        for n, sc in on.items():
+            cmd += ['--output', n] + (['--mode', sc['mode']] if sc.get('mode') else ['--auto'])
+            cmd += ['--pos', '%dx%d' % (int(sc['x']), int(sc['y'])),
+                    '--rotate', sc.get('rotate') or 'normal']
+        main = next((n for n, sc in on.items() if sc.get('primary')), None) or \
+            max(on, key=lambda n: on[n]['w'] * on[n]['h'])
+        cmd += ['--output', main, '--primary']
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    r = run(*cmd)
+    if not r or r.returncode != 0:
+        print('screen layout not applied:', r and r.stderr, file=sys.stderr)
+        return None
+    # wait until GDK has seen the change
+    display, end = Gdk.Display.get_default(), time.monotonic() + 3
+    while time.monotonic() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        p = display.get_primary_monitor()
+        if display.get_n_monitors() == len(on) and p and p.get_model() == main:
+            break
+        time.sleep(0.05)
+    return main
+
+
+def map_touch_to_builtin():
+    """X spreads the touchscreen over all screens; keep it on the laptop's own."""
+    r = run('xrandr', '--listactivemonitors')
+    names = [l.split()[-1] for l in (r.stdout if r else '').splitlines()[1:] if l.split()]
+    builtin = next((n for n in names if n.startswith(BUILTIN)), None)
+    if builtin:
+        for t in touchscreens():
+            run('xinput', 'map-to-output', t, builtin)
+
+
+def main_monitor(display, mons, want=None):
+    """The screen that gets the clock, picture and password box: the one named `want`
+    (the desktop's main screen), else the primary one, unless the lid is closed and a
+    monitor is attached. The login/lock screen runs on a fresh X server where the laptop
+    screen is still on (and usually primary) behind the lid."""
+    if want:
+        for m in mons:
+            if m.get_model() == want:
+                return m
     primary = display.get_primary_monitor() or mons[0]
     if lid_closed():
         ext = [m for m in mons if not (m.get_model() or '').startswith(BUILTIN)]
@@ -408,6 +484,136 @@ def set_touch(on):
             pass
 
 
+TILT_IN, TILT_OUT = 55, 45     # as touch-gestures: screen leaning back this far = tablet
+SIDEWAYS = 0.6                 # share of gravity across the screen: held sideways
+
+
+class Posture:
+    """Laptop or tablet/tent, from the accelerometer in the screen (this Yoga's firmware
+    never says when it is folded back). Same rule as the desktop's touch-gestures."""
+
+    def __init__(self):
+        self.dev = None
+        for d in sorted(glob.glob('/sys/bus/iio/devices/iio:device*')):
+            try:
+                with open(os.path.join(d, 'name')) as f:
+                    if 'accel' in f.read() and os.path.exists(os.path.join(d, 'in_accel_z_raw')):
+                        self.dev = d
+                        break
+            except OSError:
+                pass
+        self.tablet, self.seen, self.count = False, False, 0
+
+    def judge(self, was):
+        try:
+            x, y, z = (int(open(os.path.join(self.dev, 'in_accel_%s_raw' % a)).read())
+                       for a in 'xyz')
+        except (OSError, ValueError, TypeError):
+            return was
+        g = math.sqrt(x * x + y * y + z * z)
+        if g < 1:
+            return was
+        if abs(x) > SIDEWAYS * g or y > SIDEWAYS * g:      # sideways, or upside down
+            return True
+        tilt = math.degrees(math.atan2(-z, -y))              # 0: upright, 90: flat, face up
+        if tilt > TILT_IN:
+            return True
+        if tilt < TILT_OUT:
+            return False
+        return was
+
+    def judge_now(self):
+        self.tablet = self.seen = bool(self.dev) and self.judge(False)
+
+    def poll(self):
+        """Called each second; True when the posture has just changed (seen twice running)."""
+        if not self.dev:
+            return False
+        seen = self.judge(self.tablet)
+        if seen != self.seen:
+            self.seen, self.count = seen, 1
+        elif seen != self.tablet:
+            self.count += 1
+            if self.count >= 2:
+                self.tablet = seen
+                return True
+        return False
+
+
+class TouchKeyboard:
+    """Onboard, embedded at the bottom of the screen with the password box. The desktop's
+    own Onboard lives on the desktop's X server and can't show on the lock screen's."""
+
+    def __init__(self, screen):
+        self.screen = screen
+        self.shown = False
+        self.proc = None
+        self.win = Gtk.Window(type=Gtk.WindowType.POPUP)   # never takes the keyboard focus
+        self.win.set_accept_focus(False)
+        self.socket = Gtk.Socket()
+        self.socket.connect('plug-removed', self.on_gone)
+        self.win.add(self.socket)
+        self.socket.show()
+        self.win.realize()
+        self.place(screen.geo)
+        self.start()
+
+    def place(self, geo):
+        portrait = geo.height > geo.width
+        self.height = max(200, int(geo.height * (0.26 if portrait else 0.34)))
+        self.win.move(geo.x, geo.y + geo.height - self.height)
+        self.win.resize(geo.width, self.height)
+        self.win.set_size_request(geo.width, self.height)
+        self.screen.place_password()
+
+    def start(self):
+        cmd = ['onboard', '--xid', '-l', 'Compact',
+               '-t', '/usr/share/onboard/themes/Nightshade.theme']
+        if not os.environ.get('DBUS_SESSION_BUS_ADDRESS') and \
+                os.path.exists('/usr/bin/dbus-run-session'):
+            cmd = ['dbus-run-session', '--'] + cmd   # Onboard wants a session bus
+        try:
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            print('touch keyboard not started:', e, file=sys.stderr)
+            return
+        GLib.io_add_watch(self.proc.stdout, GLib.PRIORITY_DEFAULT,
+                          GLib.IO_IN | GLib.IO_HUP, self.on_xid)
+
+    def on_xid(self, src, cond):
+        line = src.readline() if cond & GLib.IO_IN else b''
+        try:
+            self.socket.add_id(int(line.strip()))
+        except ValueError:
+            print('touch keyboard: no window from onboard', file=sys.stderr)
+        return False
+
+    def on_gone(self, *_):
+        """Onboard closed (its own close key) or crashed: hide, and have it ready again."""
+        self.set_shown(False)
+        self.stop()
+        GLib.timeout_add_seconds(1, lambda: self.start() and False)
+        return True                      # keep the socket for the next one
+
+    def set_shown(self, on):
+        if on == self.shown:
+            return
+        self.shown = on
+        if on:
+            self.win.show()
+        else:
+            self.win.hide()
+        self.screen.place_password()
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, 15)
+            except OSError:
+                pass
+
+
 class LoginScreen:
     def __init__(self, greeter, users, preview=False, fullscreen=True):
         self.g = greeter
@@ -422,11 +628,19 @@ class LoginScreen:
         greeter.connect('show-message', self.on_message)
         greeter.connect('authentication-complete', self.on_complete)
 
+        want = None
+        if not preview:                  # never touch the desktop's screens in a preview
+            want = apply_session_layout()
+            map_touch_to_builtin()
         display = Gdk.Display.get_default()
         mons = [display.get_monitor(i) for i in range(display.get_n_monitors())]
-        primary = main_monitor(display, mons)
+        primary = main_monitor(display, mons, want)
         pg = primary.get_geometry()
         self.windows = []
+        self.screens = []                # (window, overlay, geometry) for each screen
+        self.keyboard = None
+        self.has_touch = bool(touchscreens())
+        self.posture = Posture()
         for m in mons:
             geo = m.get_geometry()
             if m is not primary and (geo.x, geo.y, geo.width, geo.height) == \
@@ -451,12 +665,17 @@ class LoginScreen:
             if m is primary:
                 self.build(overlay, geo)
                 self.main = win
+                self.current = len(self.screens)
             win.connect('key-press-event', self.on_key)
+            win.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK)
+            win.connect('motion-notify-event', self.on_pointer)
+            win.connect('button-press-event', self.on_pointer)
+            self.screens.append((win, overlay, geo))
             self.windows.append(win)
             if preview and fullscreen:
                 win.fullscreen()
         if preview:
-            self.main.connect('destroy', Gtk.main_quit)
+            self.main.connect('destroy', self.quit_preview)
 
         self.lid = None                  # last lid state seen (touchscreen follows it)
         self.tick()
@@ -464,35 +683,42 @@ class LoginScreen:
 
         for w in self.windows:
             w.show_all()
+        self.kb_button.set_visible(self.has_touch and not lid_closed())
+        if not preview:
+            self.warp_pointer()
         self.after_show()
+        if self.has_touch:
+            self.keyboard = TouchKeyboard(self)
+            self.auto_keyboard(force=True)
+
+    def quit_preview(self, *_):          # also on SIGTERM
+        if self.keyboard:
+            self.keyboard.stop()
+        Gtk.main_quit()
 
     # -------- layout
     def build(self, overlay, geo):
-        h = geo.height
-        top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.moving = []                 # widgets that go with the password box to another screen
+        top = self.top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         top.set_halign(Gtk.Align.CENTER)
         top.set_valign(Gtk.Align.START)
-        top.set_margin_top(int(h * 0.075))
         self.date_label = Gtk.Label()
         self.time_label = Gtk.Label()
-        self.date_px = max(18, int(h * 0.022))
-        self.time_px = max(64, int(h * 0.105))
         top.pack_start(self.date_label, False, False, 0)
         top.pack_start(self.time_label, False, False, 0)
-        overlay.add_overlay(top)
+        self.moving.append(top)
 
         status = StatusIcons()
         status.set_halign(Gtk.Align.END)
         status.set_valign(Gtk.Align.START)
         status.set_margin_top(10)
         status.set_margin_end(18)
-        overlay.add_overlay(status)
+        self.moving.append(status)
 
         self.bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.bottom.set_halign(Gtk.Align.CENTER)
         self.bottom.set_valign(Gtk.Align.END)
-        self.bottom.set_margin_bottom(int(h * (0.20 if not self.lock else 0.13)))
-        overlay.add_overlay(self.bottom)
+        self.moving.append(self.bottom)
 
         # users to pick from (only when there is more than one and none is chosen)
         self.picker = Gtk.Box(spacing=26)
@@ -549,16 +775,100 @@ class LoginScreen:
         self.single.pack_start(self.back_btn, False, False, 0)
         self.bottom.pack_start(self.single, False, False, 0)
 
+        self.row = None
         if not self.lock:
-            row = Gtk.Box(spacing=36)
+            row = self.row = Gtk.Box(spacing=36)
             row.set_halign(Gtk.Align.CENTER)
             row.set_valign(Gtk.Align.END)
-            row.set_margin_bottom(int(h * 0.035))
             for label, icon, act in (('Sleep', 'weather-clear-night-symbolic', 'sleep'),
                                      ('Restart', 'system-reboot-symbolic', 'restart'),
                                      ('Shut Down', 'system-shutdown-symbolic', 'shutdown')):
                 row.pack_start(self.power_button(label, icon, act), False, False, 0)
-            overlay.add_overlay(row)
+            self.moving.append(row)
+
+        # touch keyboard button, bottom right (like the one on Windows' tablet taskbar)
+        self.kb_button = self.power_button(None, 'input-keyboard-symbolic', None)
+        self.kb_button.set_halign(Gtk.Align.END)
+        self.kb_button.set_valign(Gtk.Align.END)
+        self.kb_button.get_child().show_all()
+        self.kb_button.set_no_show_all(True)
+        self.moving.append(self.kb_button)
+
+        for w in self.moving:
+            overlay.add_overlay(w)
+        self.size_for(geo)
+
+    def size_for(self, geo):
+        """Clock size and margins for the screen the password box is on."""
+        h = geo.height
+        self.geo = geo
+        self.top.set_margin_top(int(h * 0.075))
+        self.date_px = max(18, int(h * 0.022))
+        self.time_px = max(64, int(h * 0.105))
+        if self.row:
+            self.row.set_margin_bottom(int(h * 0.035))
+        self.kb_button.set_margin_end(int(h * 0.025))
+        self.kb_button.set_margin_bottom(int(h * 0.025))
+        self.place_password()
+
+    def place_password(self):
+        """Password box above the touch keyboard while it is up."""
+        h = self.geo.height
+        m = int(h * (0.20 if not self.lock else 0.13))
+        kb = self.keyboard
+        if kb and kb.shown:
+            m = max(m, kb.height + 24)
+            self.kb_button.set_margin_bottom(kb.height + 12)
+        else:
+            self.kb_button.set_margin_bottom(int(h * 0.025))
+        self.bottom.set_margin_bottom(m)
+        if self.row:                     # power buttons would sit under the keyboard
+            self.row.set_visible(not (kb and kb.shown))
+
+    # -------- several screens: the password box goes where the pointer or a finger is
+    def warp_pointer(self):
+        g = self.geo
+        seat = Gdk.Display.get_default().get_default_seat()
+        if seat and seat.get_pointer():
+            seat.get_pointer().warp(Gdk.Screen.get_default(), g.x + g.width // 2,
+                                    g.y + g.height // 2)
+
+    def on_pointer(self, win, _ev):
+        i = next((i for i, s in enumerate(self.screens) if s[0] is win), None)
+        if i is not None and i != self.current:
+            self.move_to(i)
+        return False
+
+    def move_to(self, i):
+        old = self.screens[self.current][1]
+        win, overlay, geo = self.screens[i]
+        for w in self.moving:
+            old.remove(w)
+            overlay.add_overlay(w)
+        self.current, self.main = i, win
+        self.size_for(geo)
+        self.tick_clock()
+        if self.keyboard:
+            self.keyboard.place(geo)
+        GLib.idle_add(self.focus_entry)
+
+    # -------- touch keyboard
+    def toggle_keyboard(self):
+        if not self.keyboard:
+            return
+        self.keyboard.set_shown(not self.keyboard.shown)
+        GLib.idle_add(self.focus_entry)
+
+    def auto_keyboard(self, force=False):
+        """Up in tablet or tent posture, down in laptop posture (as on the desktop)."""
+        if not self.keyboard:
+            return
+        # between posture changes the user's own choice (button, real keyboard) stands
+        if force:
+            self.posture.judge_now()
+        elif not self.posture.poll():
+            return
+        self.keyboard.set_shown(self.posture.tablet and not lid_closed())
 
     def power_button(self, label, icon, action):
         b = Gtk.Button()
@@ -574,10 +884,17 @@ class LoginScreen:
         img.set_vexpand(True)
         circle.pack_start(img, True, True, 0)
         box.pack_start(circle, False, False, 0)
-        box.pack_start(Gtk.Label(label=label), False, False, 0)
+        if label:
+            box.pack_start(Gtk.Label(label=label), False, False, 0)
         b.add(box)
-        b.connect('clicked', lambda *_: (print('power', action) if self.preview else power(action)))
+        b.action = action
+        b.connect('clicked', self.on_power)
         return b
+
+    def on_power(self, b):
+        if b.action is None:             # the keyboard button
+            return self.toggle_keyboard()
+        print('power', b.action) if self.preview else power(b.action)
 
     # -------- users
     def after_show(self):
@@ -679,6 +996,9 @@ class LoginScreen:
             self.hint.hide()
             if not self.preview:
                 save_last_user(self.user)
+            if self.keyboard:
+                self.keyboard.set_shown(False)
+                self.keyboard.stop()
             try:
                 ok = g.start_session_sync(None)
             except GLib.Error as e:
@@ -739,6 +1059,10 @@ class LoginScreen:
             self.entry.set_icon_from_gicon(Gtk.EntryIconPosition.SECONDARY, None)
 
     def on_key(self, _w, ev):
+        kb = self.keyboard
+        dev = ev.get_source_device()
+        if kb and kb.shown and dev and 'xtest' not in (dev.get_name() or '').lower():
+            kb.set_shown(False)          # typing on a real keyboard: no need for the touch one
         if ev.keyval == Gdk.KEY_Escape:
             self.entry.set_text('')
             if len(self.users) > 1 and not self.lock and self.user:
@@ -772,11 +1096,18 @@ class LoginScreen:
 
     # -------- clock
     def tick(self):
-        if not self.preview:             # never touch the desktop's devices in a preview
-            closed = lid_closed()
-            if closed != self.lid:
-                self.lid = closed
+        closed = lid_closed()
+        if closed != self.lid:
+            if not self.preview:         # never touch the desktop's devices in a preview
                 set_touch(not closed)
+            self.kb_button.set_visible(self.has_touch and not closed)
+            if self.keyboard and closed:
+                self.keyboard.set_shown(False)
+            self.lid = closed
+        self.auto_keyboard()
+        return self.tick_clock()
+
+    def tick_clock(self):
         now = time.localtime()
         date = time.strftime('%A %-d %B', now)
         hm = time.strftime('%-I:%M', now)
@@ -821,8 +1152,10 @@ def main():
     setup_style()
     if '--preview' in args:
         mode = 'lock' if 'lock' in args else 'login'
-        LoginScreen(FakeGreeter(mode == 'lock'), fake_users(), preview=True,
-                    fullscreen='--fullscreen' in args)
+        screen = LoginScreen(FakeGreeter(mode == 'lock'), fake_users(), preview=True,
+                             fullscreen='--fullscreen' in args)
+        for sig in (15, 2):
+            GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, screen.quit_preview)
         Gtk.main()
         return 0
 
@@ -831,8 +1164,10 @@ def main():
     greeter = LightDM.Greeter()
     greeter.connect_to_daemon_sync()
     users = [u for u in LightDM.UserList.get_instance().get_users()]
-    LoginScreen(greeter, users)
+    screen = LoginScreen(greeter, users)
     set_root_cursor()
+    for sig in (15, 2):                  # LightDM stops the greeter with SIGTERM
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, screen.quit_preview)
     Gtk.main()
     return 0
 

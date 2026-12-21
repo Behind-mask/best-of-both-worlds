@@ -2,6 +2,9 @@
 # Locks the screen with the macOS-style lock screen (the login screen, via light-locker).
 # xfce4-session's LockCommand points here, so Super+L, Ctrl+Super+Q and the menu's
 # Lock button all use it. Falls back to the Xfce screensaver lock if light-locker is missing.
+# The lock screen sets its screens up like this session's (touch-to-laptop also keeps
+# this up to date whenever the screens change).
+python3 -I "$HOME/.local/bin/touch-to-laptop" --save-layout >/dev/null 2>&1
 if command -v light-locker-command >/dev/null 2>&1; then
   if ! pgrep -u "$(id -u)" -x light-locker >/dev/null; then
     setsid light-locker >/dev/null 2>&1 &

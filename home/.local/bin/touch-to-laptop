@@ -19,8 +19,13 @@
 #   the hidden bar's invisible hover strip at the screen edge, on top of the strip of the
 #   bar that is still there, and the bar stops sliding in. So when the set of bars that
 #   should be showing changes, the panel is restarted once (about a second).
+# - The lock screen runs on a separate X server that knows nothing of this layout (it
+#   lit the laptop screen behind a folded or closed lid and drew the password there).
+#   So the layout is written to /var/lib/bobw-greeter/screens.json each time it changes,
+#   and the lock screen sets its screens the same way. `touch-to-laptop --save-layout`
+#   writes it once and exits (mac-lock runs that just before locking).
 # Runs at start and whenever screens change or the lid moves; sleeps in between.
-import ctypes as C, glob, json, os, re, select, signal, subprocess, time
+import ctypes as C, glob, json, os, re, select, signal, subprocess, sys, time
 
 X = C.CDLL('libX11.so.6')
 XR = C.CDLL('libXrandr.so.2')
@@ -269,6 +274,35 @@ def restart_panel():
                          stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+GREETER_LAYOUT = '/var/lib/bobw-greeter/screens.json'
+
+
+def save_greeter_layout(scr):
+    """Tell the lock screen which screens are on, where, and which one is the main one."""
+    if not os.access(os.path.dirname(GREETER_LAYOUT), os.W_OK) or not any(scr.values()):
+        return
+    data = {'lid_closed': lid_closed(), 'connected': sorted(scr),
+            'on': {n: s for n, s in scr.items() if s}}
+    try:
+        with open(GREETER_LAYOUT) as f:
+            if json.load(f) == data:
+                return
+    except (OSError, ValueError):
+        pass
+    tmp = GREETER_LAYOUT + '.tmp'
+    try:
+        with open(tmp, 'w') as f:
+            json.dump(data, f)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, GREETER_LAYOUT)
+    except OSError:
+        pass
+
+
+if '--save-layout' in sys.argv:
+    save_greeter_layout(screens())
+    sys.exit(0)
+
 shown = None                             # visible_panels() after the last apply()
 
 
@@ -298,6 +332,7 @@ def apply():
     save(st)
 
     scr = screens()
+    save_greeter_layout(scr)
     arrange_panels(scr)
     now = visible_panels(scr)
     if shown is not None and now != shown:
