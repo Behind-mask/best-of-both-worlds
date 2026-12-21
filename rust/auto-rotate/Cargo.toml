@@ -1,0 +1,12 @@
+[package]
+name = "auto-rotate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# GLib/GIO for D-Bus and the main loop, plain X11 for the window places: no toolkit.
+[dependencies]
+gio.workspace = true
+glib.workspace = true
+x11rb.workspace = true
+libc.workspace = true

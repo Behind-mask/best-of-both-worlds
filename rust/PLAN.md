@@ -194,7 +194,9 @@ Always-running processes first, biggest saving first:
    `rust/fullscreen-edges`, `rust/teams-fix`. Step 8 is complete.)*
 9. `touch-to-laptop`, `auto-rotate`, `power-key-watch`, `dock-preview-center`. *(`touch-to-laptop`
    done: `rust/touch-to-laptop`, a program of its own on x11rb with no toolkit; it still runs
-   `xrandr`, `xinput`, `xfconf-query` and `xfce4-panel` as the Python one did.)*
+   `xrandr`, `xinput`, `xfconf-query` and `xfce4-panel` as the Python one did `auto-rotate` done:
+   `rust/auto-rotate`, GIO for D-Bus and the main loop, window places over X as libwnck does
+   it, no toolkit.)*
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
     `app-uninstall`, `touch-text-boxes`.
@@ -618,3 +620,39 @@ same, byte for byte.
 
 `mac-lock` now runs `touch-to-laptop --save-layout` directly instead of through `python3 -I`
 (which can't run the Rust program; the direct call works with either).
+
+### After step 9: auto-rotate
+
+Started fresh on a test display with a fake iio-sensor-proxy on a private bus, 10 s to settle,
+then 30 s measured (both run `xrandr --current` every 3 s to check the screen matches the
+sensor, which is most of the CPU):
+
+| | RSS | PSS | Private dirty | CPU |
+| --- | --- | --- | --- | --- |
+| Python `auto-rotate` | 107 MB | 43 MB | 25 MB | 0.10 % |
+| Rust `auto-rotate` | 8 MB | 1 MB | 1 MB | 0.07 % |
+
+On the desktop after the switch: 8 MB RSS / 1 MB PSS / 1 MB private, 0.05 % CPU over a minute
+(the Python one: 33 MB RSS with 19 MB more in swap, 0.10 %). Most of the 8 MB is GLib and GIO,
+shared with other programs. Rotation and Rotation Lock were as before.
+
+The Python one loaded GTK only to use libwnck for the window places. The Rust one reads and sets
+them over X the way libwnck does: the `_NET_CLIENT_LIST` windows of type normal, dialog
+(including a window with no type that belongs to another) or utility, not maximized or full
+screen; the place is the client area widened by `_NET_FRAME_EXTENTS` (or narrowed by
+`_GTK_FRAME_EXTENTS`), and putting it back is a `_NET_MOVERESIZE_WINDOW` with the frame taken
+off again (north-west gravity, sent as an application).
+
+Behaviour checked against the Python one, with a fake sensor on a private system bus, a fake
+`xrandr`, a fake lid and the test script as the window manager (it squeezes windows into the
+turned screen as xfwm4 does, and logs every move asked of it): turning left and back (four
+windows put back: framed, a dialog without a frame, a utility with a client-side shadow, one of
+an unknown type; a dock, toolbar, maximized and full-screen window left alone; a closed one
+skipped, one opened in portrait only put back to its portrait place), upside down (same shape,
+nothing put back), Rotation Lock on (stays) and off (turns at once), `--toggle-lock` and
+`--status`, lid closed (stays) and opened (turns at the next check), a monitor on (stays) and
+off, `xrandr` failing (logged, tried again) and working again, three quick changes (one turn, to
+the last), flat on a table (stays), the sensor going away and coming back (claimed again), and
+coming back without an accelerometer (not claimed). The turns, the claims, every window move
+asked for (with the same flags) and the log lines were the same; the only differences were
+whether the test's snapshot came just before or just after a turn made by the 3-second check.
