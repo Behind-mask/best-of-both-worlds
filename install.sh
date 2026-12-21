@@ -4,6 +4,7 @@
 # Your current settings are backed up first. Undo: bash ~/.local/share/bobw/uninstall.sh
 #
 # Options: --yes (don't ask)  --no-dock-patch (keep the stock dock plugin)
+#          --no-rust (keep the Python helpers; don't build the Rust ones)
 
 REPO=Behind-mask/best-of-both-worlds
 GTK_SHA=d5782652d412137e26fb8ff55b55a5572e4c6995
@@ -144,6 +145,47 @@ build_gtk_addons() {  # small add-ons: clipboard card look, menu Uninstall optio
   gcc -shared -fPIC -O2 -Wl,-z,nodelete -o "$STATE/terminal-keys.so" \
       "$SRC/terminal-keys/terminal-keys.c" -ldl 2>/dev/null ||
     warn "could not build the terminal's Ctrl+C / Ctrl+V; it keeps Ctrl+Shift+C / V"
+}
+
+# The helpers that are already in Rust (see rust/PLAN.md), built into $WORK/rust-bin.
+RUST_HELPERS=(cc-tray volume-hud blueman-tray-blocker)
+
+build_rust() {
+  [ -f "$SRC/rust/Cargo.toml" ] || return 1
+  if ! command -v cargo >/dev/null; then
+    [ -n "$SKIP_SYSTEM" ] && return 1
+    ask "Install the Rust compiler (Ubuntu's cargo and rustc) to build the faster helpers?" || {
+      warn "keeping the Python helpers"; return 1; }
+    sudo apt-get install -y cargo rustc || { warn "could not install Rust; keeping the Python helpers"; return 1; }
+  fi
+  if [ -z "$SKIP_SYSTEM" ] && ! pkg-config --exists gtk+-3.0 2>/dev/null; then
+    sudo apt-get install -y gcc pkgconf libgtk-3-dev >/dev/null || true
+  fi
+  say "Building the Rust helpers (the first time takes a few minutes)"
+  local h
+  if CARGO_TARGET_DIR="$WORK/rust-target" cargo build --release --locked \
+       --manifest-path "$SRC/rust/Cargo.toml" >"$WORK/rust-build.log" 2>&1; then
+    mkdir -p "$WORK/rust-bin"
+    for h in "${RUST_HELPERS[@]}"; do cp "$WORK/rust-target/release/$h" "$WORK/rust-bin/" || return 1; done
+  else
+    cp "$WORK/rust-build.log" "$STATE/" 2>/dev/null
+    warn "the Rust helpers did not build (log: $STATE/rust-build.log); keeping the Python ones"
+    return 1
+  fi
+}
+
+# Put the Rust helpers in place of the Python ones of the same name. The Python ones are kept
+# in $STATE/python: the Rust cc-tray runs the Python cc-tray from there (with --rest) for the
+# helpers that are not in Rust yet.
+install_rust() {
+  local h
+  rm -rf "$STATE/python"
+  [ -d "$WORK/rust-bin" ] || return 0
+  mkdir -p "$STATE/python"
+  for h in "${RUST_HELPERS[@]}"; do
+    [ -f "$HOME/.local/bin/$h" ] && mv "$HOME/.local/bin/$h" "$STATE/python/$h"
+    cp "$WORK/rust-bin/$h" "$HOME/.local/bin/$h.new" && mv -f "$HOME/.local/bin/$h.new" "$HOME/.local/bin/$h"
+  done
 }
 
 # Remember what was there before, once, so uninstall can put it back.
@@ -329,11 +371,13 @@ EOF
 }
 
 main() {
-  ASSUME_YES= DOCK=1
+  ASSUME_YES= DOCK=1 RUST=1
+  [ -n "${BOBW_SKIP_RUST:-}" ] && RUST=
   for a in "$@"; do
     case $a in
       --yes) ASSUME_YES=1 ;;
       --no-dock-patch) DOCK= ;;
+      --no-rust) RUST= ;;
       *) die "unknown option $a" ;;
     esac
   done
@@ -376,7 +420,9 @@ main() {
   install_themes
   [ -n "$DOCK" ] && [ -z "$SKIP_SYSTEM" ] && install_dock
   build_gtk_addons
+  [ -n "$RUST" ] && build_rust
   install_files
+  install_rust
   write_helpers
   if [ -z "$SKIP_SYSTEM" ]; then
     say "Allowing gestures to read the touchpad"

@@ -1,0 +1,12 @@
+[package]
+name = "volume-hud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bobw.workspace = true
+gtk.workspace = true
+gio.workspace = true
+glib.workspace = true
+gdk.workspace = true

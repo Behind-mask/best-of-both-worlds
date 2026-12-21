@@ -1,0 +1,15 @@
+[package]
+name = "bobw"
+description = "Shared pieces of the Best of Both Worlds helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gtk.workspace = true
+gtk-sys.workspace = true
+gdk.workspace = true
+gio.workspace = true
+glib.workspace = true
+x11rb.workspace = true
+libc.workspace = true

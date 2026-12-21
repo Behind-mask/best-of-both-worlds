@@ -1,0 +1,218 @@
+# Moving the helpers to Rust
+
+Why: every helper in `home/.local/bin/` is a Python 3 + GTK 3 script. Each one that stays
+running carries a Python interpreter, PyGObject and its typelibs (30–75 MB RSS each), and the
+short-lived ones (key presses, dialogs) spend most of their time starting Python. Rust binaries
+start in milliseconds and the always-running ones idle with a fraction of the memory.
+
+Rule for the whole move: **the user sees no difference**. Same command names in
+`~/.local/bin`, same arguments, same FIFOs in `$XDG_RUNTIME_DIR`, same D-Bus names
+(`local.bobw.*`, `org.blueman.Tray`, `org.freedesktop.Notifications`), same config files under
+`~/.config`, same autostart entries and `*-undo` scripts. A Python script is deleted only once
+its Rust replacement does everything it did; until then both kinds run side by side.
+
+## What is there now
+
+Sizes are lines. "Runs" says whether it stays running (R), is hosted inside `cc-tray` (H), or
+runs once per key press / click (1).
+
+| Script | Lines | Runs | Language | System interfaces |
+| --- | --- | --- | --- | --- |
+| `cc-tray` | 301 | R | Python | GtkStatusIcon ×2, NetworkManager (libnm), BlueZ (D-Bus ObjectManager), FIFO `control-center.fifo`, X11 root property `AT_SPI_BUS` (ctypes libX11), loads the hosted scripts as modules |
+| `control-center` | 1860 | H | Python | GTK3 + cairo, NM, BlueZ, MPRIS, Xfconf, iio accelerometer (rotation lock), `pactl`, `local.bobw.ControlCenter` |
+| `volume-hud` | 211 | H | Python | GTK3 popup window + CSS, `pactl`, FIFO `volume-hud.fifo`, `local.bobw.VolumeHUD`, island link (org.gtk.Actions on `/local/bobw/Island`) |
+| `mac-notify` | 918 | H / R (systemd) | Python | `org.freedesktop.Notifications` server, GTK3 + cairo banners, X shape, NM, BlueZ, UPower, Xfconf, island link |
+| `mac-gestures` | 271 | H | Python | libinput (`libinput debug-events` child) / evdev, Task View (GTK3, `home/.local/share/mac-gestures/`), xdotool-like X calls |
+| `desktop-widgets` | 2119 | H | Python | GTK3 + cairo, Wnck (covered-window check), X shape, NM, iCal over HTTPS, notifications, Xfconf, `local.bobw.DesktopWidgets` |
+| `mac-island` | 1075 | H | Python | GTK3 + cairo, Wnck (full-screen check), X shape, MPRIS, `local.bobw.Island` (org.gtk.Actions `level`, `announce`) |
+| `blueman-tray-blocker` | 75 | H | Python | holds `org.blueman.Tray` (GApplication), kills `/usr/bin/blueman-tray` |
+| `touch-gestures` (+ `share/touch-gestures/tablet.py` 165, `swipe.py` 263) | 1206 | R | Python | XInput2 raw touch (ctypes libXi), XTest, XFixes cursor hide, XRandR, X shape overlay windows, cairo, iio accelerometer (sysfs), FIFO, Onboard word list, `~/.cache/touch-keyboard-mode` |
+| `topbar-push` | 585 | R | Python | X11 (ctypes): EWMH, struts, window moves, X shape, pointer polling |
+| `topbar-buttons-filter` | 581 | R | Python | X11 (ctypes): EWMH active window per monitor, X shape |
+| `fullscreen-edges` | 204 | R | Python | X11 (ctypes): pointer at edges, EWMH full-screen state |
+| `teams-fix` | 248 | R | Python | X11 (ctypes): EWMH state, MapNotify / PropertyNotify |
+| `touch-to-laptop` | 371 | R | Python | XRandR, XInput2 device enable/disable, Xfconf, lid state (`/proc/acpi`), `xfce4-panel -r`, writes greeter `screens.json` |
+| `auto-rotate` | 228 | R | Python | iio accelerometer (sysfs), XRandR, XInput coordinate matrix, Wnck (window places), X shape |
+| `power-key-watch` | 89 | R | Python | XInput2 key events (ctypes) |
+| `dock-preview-center` | 89 | R | Python | X11 (ctypes) |
+| `lite-update-tray-autohide` | 28 | R | Python | wraps `/usr/bin/lite-update-tray` (Python module from the distro) |
+| `mac-power` | 247 | 1 | Python | GTK3 dialog, `xfce4-session-logout`, `systemctl` |
+| `alt-f4` | 83 | 1 | Python | X11 (ctypes) |
+| `immersive-toggle` | 154 | 1 | Python | X11 (ctypes), XTest |
+| `dock-recents` | 141 | 1 | Python | `recently-used.xbel` |
+| `system-settings` | 471 | 1 | Python | GTK3, GtkPlug/XEmbed of Xfce settings, pages from `share/bobw-settings/pages/` (Python) |
+| `app-uninstall` | 373 | 1 | Python | GTK3 dialogs, apt / flatpak / snap via `pkexec` |
+| `touch-text-boxes` | 128 | 1 | Python | `.desktop` file rewriting |
+| `lite-updates` | 10 | 1 | Python | exec wrapper |
+| `volume-key`, `cc-open`, `clipboard-popup`, `clipman-start`, `menu-popup`, `mac-lock`, `win-key`, `default-apps`, `network-settings`, `wallpaper-settings`, `portal-display-fix`, `theme-toggle` | 3–43 | 1 | sh / bash | FIFOs, `xfconf-query`, `xdotool`, `gsettings` |
+| `*-undo` (9 scripts) | 6–21 | 1 | sh / bash | edit autostart files, restart helpers |
+
+Measured on this machine before the move (Python, everything hosted): `cc-tray` ≈ 140 MB RSS,
+`mac-notify` as its own systemd service ≈ 75 MB, `touch-gestures` ≈ 38 MB.
+
+## Layout
+
+One Cargo workspace in `rust/`:
+
+```
+rust/
+  Cargo.toml            workspace, release profile: opt-level=3, lto, codegen-units=1, strip, panic=abort
+  bobw/                 shared library (everything that is used by more than one binary)
+    paths.rs            ~/.local/bin, $XDG_RUNTIME_DIR, ~/.config/autostart, ~/.local/share/bobw
+    fifo.rs             "make or reuse a FIFO, keep a writer open so it never sees EOF, watch it
+                        on the GLib main loop, split into lines/words"  (cc-open, volume-key)
+    autostart.rs        "is this helper switched on" (autostart entry present, no Hidden=true)
+    single.rs           single instance: a gio::Application that owns local.bobw.X, forwards
+                        the command line when another copy already has it (Python's
+                        HANDLES_COMMAND_LINE + register() + get_is_remote() pattern)
+    island.rs           island link: org.gtk.Actions Activate("level"/"announce") on
+                        /local/bobw/Island with a name watcher; in-process handle once the
+                        island itself is Rust
+    theme.rs            dark mode (gtk-theme-name contains "Dark"), colours, symbolic icons
+                        recoloured like cc-tray did, CSS loading
+    x11.rs              x11rb connection, atoms, EWMH helpers, XShape, XRandR, XInput2
+    dbus.rs             small helpers over gio::DBusConnection (get property, GetManagedObjects,
+                        signal subscribe with a burst debounce)
+    hosted/             helpers that cc-tray hosts and that also have their own binary:
+      volume_hud.rs, blueman_blocker.rs, (later) control_center/, notify/, gestures/,
+      widgets/, island/
+  cc-tray/              binary
+  volume-hud/           binary (thin: bobw::hosted::volume_hud standalone)
+  blueman-tray-blocker/ binary
+  …one small binary crate per helper as it is ported
+```
+
+Crate choices:
+
+- **gtk 0.18 / gdk / gio / glib / cairo-rs / pango (gtk3-rs)** for every GTK 3 window, the
+  status icons, CSS and cairo drawing. gtk3-rs is in maintenance mode but complete and is what
+  Xfce 4.20 + GTK 3 needs; it gives the same widgets, CSS and theme behaviour as PyGObject.
+- **D-Bus through gio::DBusConnection**, not zbus: it runs on the GLib main loop we already have
+  (no second executor, no tokio), exports org.gtk.Actions through gio::Application for free, and
+  is how the Python code talks D-Bus today, so behaviour (timeouts, name ownership) is identical.
+  zbus stays an option for helpers with no GTK at all.
+- **x11rb** for X11 (EWMH, XShape, XRandR, XInput2, XTest, XFixes), replacing the ctypes libX11
+  code. Pure Rust, async-free, one connection per helper, fd watched by GLib where needed.
+- **libnm is not used**: NetworkManager's few properties are read over D-Bus (saves the large
+  libnm client the Python version holds).
+- **evdev** (or the `input` crate for libinput) for touchpad gestures in `mac-gestures`;
+  `touch-gestures` keeps XInput2 raw touch through x11rb, as now.
+- **libwnck is not wrapped**: what Wnck is used for (window list, full-screen and covered
+  checks) is done with EWMH through x11rb.
+- iio accelerometer: plain sysfs reads (`std::fs`), as now.
+- `pactl` stays a child process for now (same behaviour, same PipeWire path); moving to
+  libpulse-binding is a later, optional saving.
+- iCal for the Calendar widget: `ureq` (rustls) + a small hand-written VEVENT parser like the
+  Python one (same recurrence subset), so behaviour matches exactly.
+
+## Running side by side during the move
+
+`cc-tray` hosts most of the always-running helpers, and Python modules cannot be loaded into a
+Rust process. So while the move is going on:
+
+1. The Rust `cc-tray` does what is already ported (tray icons, the AT_SPI_BUS guard, the volume
+   popup, the Blueman blocker; more as they are ported).
+2. It starts **one** Python host for everything not yet ported: the Python `cc-tray` with
+   `--rest`, kept at `~/.local/share/bobw/python/cc-tray`. With `--rest` the Python one shows no
+   tray icons and skips the pieces the Rust one already has (each piece also steps aside on its
+   own: the GApplication names are already taken). The child dies with its parent
+   (`PR_SET_PDEATHSIG`), so the `*-undo` scripts that kill and restart `cc-tray` keep working.
+3. Messages between the two go over what already existed for separate processes: the island
+   link (org.gtk.Actions on `/local/bobw/Island`) and `control-center.fifo` / `cc-open`.
+4. Each port moves one piece from the Python host into the Rust process and adds it to the
+   skip list. When the list is everything, the Python host is no longer started and is deleted.
+
+If the Rust build fails or the user declines installing Rust, the installer leaves the Python
+scripts in place exactly as before.
+
+Python callers of a ported helper: `mac-notify` and `volume-hud` load `~/.local/bin/mac-island`
+as Python source to get the island link. When `mac-island` is ported, they must use the D-Bus
+link directly (copy `Link` into them) in the same change.
+
+## Order
+
+Always-running processes first, biggest saving first:
+
+1. **`cc-tray` host** with its Wi-Fi and Bluetooth icons, the AT_SPI_BUS guard, `volume-hud`
+   and `blueman-tray-blocker`. *(done: `rust/cc-tray`, `rust/volume-hud`,
+   `rust/blueman-tray-blocker`, `rust/bobw`)*
+2. `mac-island` (needs MPRIS, cairo pill, EWMH full-screen check; reads meetings from the
+   Calendar widget — until the widgets are ported, over a small D-Bus call or the widget's
+   events file).
+3. `mac-notify` (Notifications server, banners, UPower/NM/BlueZ messages). Also its systemd
+   service path. Removes the separate 75 MB process when it runs on its own.
+4. `control-center` (largest UI; tiles, drag to rearrange, MPRIS, brightness, rotation lock).
+   After this the Python host no longer needs libnm.
+5. `mac-gestures` (touchpad gestures, Task View).
+6. `desktop-widgets` (System, Calendar, storage scan). After this the Python host is gone.
+7. `touch-gestures` with `tablet.py` and `swipe.py` (second-largest always-running process).
+8. `topbar-push`, `topbar-buttons-filter`, `fullscreen-edges`, `teams-fix` (pure X11, small,
+   good x11rb exercises; can be done in parallel).
+9. `touch-to-laptop`, `auto-rotate`, `power-key-watch`, `dock-preview-center`.
+10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
+    `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
+    `app-uninstall`, `touch-text-boxes`.
+
+Stays as shell: `volume-key`, `cc-open`, `clipboard-popup`, `clipman-start`, `menu-popup`,
+`mac-lock`, `win-key`, `default-apps`, `network-settings`, `wallpaper-settings`,
+`portal-display-fix`, `theme-toggle` and all `*-undo` scripts. They are a few lines, start in a
+millisecond under `sh`, and mostly edit files or run one command. `lite-updates` and
+`lite-update-tray-autohide` wrap the distro's own Python program and stay Python.
+The greeter (`greeter/greeter.py`) is outside `home/.local/bin` and not part of this move.
+
+## Installer
+
+`install.sh` gets a `build_rust` step after the C add-ons:
+
+- If `cargo` is missing it asks ("Install the Rust compiler (cargo, rustc) to build the faster
+  helpers?") and installs Ubuntu's `cargo rustc` packages with apt, like its other package
+  steps; GTK headers come from `libgtk-3-dev`, already installed for the C add-ons.
+- `cargo build --release --locked` in `rust/` (the log is kept in `~/.local/share/bobw/rust-build.log` when it fails).
+- On success, for each ported helper: the Python original is moved to
+  `~/.local/share/bobw/python/<name>` (needed by the side-by-side host and as fallback) and the
+  binary is copied to `~/.local/bin/<name>`. `files.list` already lists `.local/bin/<name>`, so
+  `uninstall.sh` removes the binary and puts the user's old file back as before; the Python
+  copies go with `~/.local/share/bobw`.
+- On failure it warns and keeps the Python scripts. Nothing else changes.
+- `--no-rust` (or `BOBW_SKIP_RUST=1`) skips the step and keeps the Python helpers.
+
+## Measurements
+
+From `/proc/PID/smaps_rollup` and `/proc/PID/stat` on the Yoga 500 (Linux Lite 8.2, Xfce
+4.20, 7.7 GB RAM), 21 December 2026, after step 1. CPU is the share of one core while idle.
+PSS splits shared library pages between the processes using them, so it adds up honestly;
+RSS counts GTK and the other shared libraries again in every process.
+
+**Same conditions** (fresh start on a separate test display and session bus, 60 s to settle,
+then 90 s measured):
+
+| | RSS | PSS | Private dirty | CPU idle |
+| --- | --- | --- | --- | --- |
+| Python `cc-tray`, everything hosted | 175 MB | 104 MB | 69 MB | 3.1 % |
+| Rust `cc-tray` (icons, volume popup, Blueman blocker, AT_SPI guard) | 91 MB | 41 MB | 13 MB | 0.14 % |
+| Python host (`--rest`: Control Center, gestures, widgets, island, banners) | 119 MB | 71 MB | — | 2.0 % |
+| Rust + Python host together | 210 MB | 111 MB | — | 2.1 % |
+
+**On the desktop** (Python before: running since the morning; Rust after: 3 minutes in,
+then 2 minutes measured). `mac-notify` runs as its own systemd service on this machine, so
+the banners are not in either column.
+
+| | RSS | Swapped out | PSS | Private dirty | CPU idle |
+| --- | --- | --- | --- | --- | --- |
+| Python `cc-tray` before | 73 MB | 67 MB | 33 MB (+67 MB in swap) | — | 2.0–2.3 % |
+| Rust `cc-tray` after | 42 MB | 0 | 15 MB | 12 MB | 0.21 % |
+| Python host after | 123 MB | 0 | 78 MB | 68 MB | 0.78 % |
+
+What this says:
+
+- The Rust part does its share (two tray icons, Wi-Fi/Bluetooth over D-Bus, the volume popup)
+  in about **12–13 MB of its own memory and 0.1–0.2 % CPU**. The Wi-Fi icon no longer needs
+  libnm's client, which kept every NetworkManager object in memory.
+- **For now the total is about the same** (PSS 111 MB against 104 MB in the same-conditions
+  test): this step adds a second GTK process while the Python host still loads Python, GTK,
+  libnm and the rest. Total idle CPU is lower (about 2.1 % against 3.1 %) but most of
+  what is left is the Python host's.
+- The saving comes with the next steps: each piece that moves takes its share out of the
+  Python host, and when the host is gone (after step 6) the ~70 MB of private Python memory
+  and its CPU go with it. `mac-notify` (step 3) also removes its own separate ~50–75 MB
+  process.
