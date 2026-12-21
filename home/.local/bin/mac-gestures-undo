@@ -1,7 +1,7 @@
 #!/bin/sh
 # Turns touchpad gestures off again. Run in a terminal (asks for your password).
 rm -f "$HOME/.config/autostart/mac-gestures.desktop"
-for p in $(ps -u "$(id -u)" -o pid=,args= | awk '$2 ~ /python3$/ && $3 ~ /\/mac-gestures$/ {print $1}'); do kill "$p"; done
+for p in $(ps -u "$(id -u)" -o pid=,args= | awk '($2 ~ /python3$/ && $3 ~ /\/mac-gestures$/) || $2 ~ /\/mac-gestures$/ {print $1}'); do kill "$p"; done
 # cc-tray may be showing them itself: start it again without them
 for p in $(pgrep -u "$(id -u)" -f "/\.local/bin/cc-tray$"); do kill "$p"; done
 [ -n "$DISPLAY" ] && setsid "$HOME/.local/bin/cc-tray" >/dev/null 2>&1 < /dev/null &

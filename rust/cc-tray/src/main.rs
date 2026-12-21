@@ -11,9 +11,10 @@
 //!   - the notification banners (mac-notify), while they are switched on
 //!   - the top-bar island (mac-island), which then also shows the volume and brightness levels
 //!     and the charger, Bluetooth and Wi-Fi messages
+//!   - touchpad gestures, Task View, the app switcher and Win+arrow snapping (mac-gestures),
+//!     while they are switched on
 //!
-//! What is not in Rust yet (touchpad gestures and
-//! Task View, the desktop widgets) runs in one Python host: the Python
+//! What is not in Rust yet (the desktop widgets) runs in one Python host: the Python
 //! cc-tray started with `--rest`, kept at ~/.local/share/bobw/python/cc-tray. It ends when this
 //! program ends. See rust/PLAN.md.
 
@@ -24,7 +25,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bobw::status_icon::StatusIcon;
-use bobw::{a11y_guard, blueman_blocker, control_center, island, notify, paths, theme, volume_hud, warn};
+use bobw::{a11y_guard, autostart, blueman_blocker, control_center, gestures, island, notify, paths, theme, volume_hud, warn};
 use glib::{Variant, VariantTy};
 use gtk::prelude::*;
 
@@ -328,7 +329,7 @@ fn start_python_host() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| paths::state().join("python/cc-tray"));
     if !script.exists() {
-        warn!("no Python host at {}: Control Center, banners, gestures, widgets and the island run on their own", script.display());
+        warn!("no Python host at {}: the desktop widgets run on their own", script.display());
         return;
     }
     let parent = unsafe { libc::getpid() };
@@ -378,6 +379,9 @@ fn main() {
     let hud = volume_hud::host();
     let _blocker = blueman_blocker::start();
     let banners = notify::host();
+    if autostart::enabled("mac-gestures") {
+        gestures::host(); // false: a separate mac-gestures has them
+    }
     start_python_host();
     // a few seconds in, as the widgets and the island always started: the desktop is up by then
     let hosted: Rc<RefCell<Option<island::Hosted>>> = Rc::default();

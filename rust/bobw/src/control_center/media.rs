@@ -248,6 +248,26 @@ fn box_line(line: &[[f32; 3]], r: f32) -> Vec<[f32; 3]> {
         .collect()
 }
 
+/// Pillow's ImageFilter.GaussianBlur(radius) on RGB pixels (row by row, `w` wide): three
+/// box blurs across, then three down, 8-bit between passes.
+pub(crate) fn gaussian_blur(img: &mut [[f32; 3]], w: usize, h: usize, radius: f32) {
+    let r = box_radius(radius, 3.0);
+    for _ in 0..3 {
+        for y in 0..h {
+            let row = box_line(&img[y * w..(y + 1) * w], r);
+            img[y * w..(y + 1) * w].copy_from_slice(&row);
+        }
+    }
+    for _ in 0..3 {
+        for x in 0..w {
+            let col: Vec<[f32; 3]> = (0..h).map(|y| img[y * w + x]).collect();
+            for (y, p) in box_line(&col, r).into_iter().enumerate() {
+                img[y * w + x] = p;
+            }
+        }
+    }
+}
+
 /// A soft, darkened copy of the cover to put behind the Now Playing box, or None.
 fn blur_art(url: &str, path: &Path) -> Option<PathBuf> {
     let out = art_dir().join(format!("{}.blur.png", sha1(url)));
@@ -273,21 +293,7 @@ fn blur_art(url: &str, path: &Path) -> Option<PathBuf> {
                 [bytes[o] as f32, bytes[o + 1] as f32, bytes[o + 2] as f32]
             })
             .collect();
-        let r = box_radius(9.0, 3.0);
-        for _ in 0..3 {
-            for y in 0..n {
-                let row = box_line(&img[y * n..(y + 1) * n], r);
-                img[y * n..(y + 1) * n].copy_from_slice(&row);
-            }
-        }
-        for _ in 0..3 {
-            for x in 0..n {
-                let col: Vec<[f32; 3]> = (0..n).map(|y| img[y * n + x]).collect();
-                for (y, p) in box_line(&col, r).into_iter().enumerate() {
-                    img[y * n + x] = p;
-                }
-            }
-        }
+        gaussian_blur(&mut img, n, n, 9.0);
         // darkened so white text stays readable
         let mut data = Vec::with_capacity(n * n * 3);
         for p in img {

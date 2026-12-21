@@ -305,9 +305,9 @@ def main():
                    host('volume popup', host_volume_hud),
                    host('blueman tray blocker', lambda: load('blueman_tray_blocker',
                                                              os.path.join(BIN, 'blueman-tray-blocker')).start())]
-    # gestures before the widgets: Task View wants to set up Wnck first
-    extras.append(host('gestures', host_gestures))
-    if not rest:
+    if not rest:                             # the Rust cc-tray has these
+        # gestures before the widgets: Task View wants to set up Wnck first
+        extras.append(host('gestures', host_gestures))
         extras.append(host('notifications', host_notifications))
     GLib.timeout_add_seconds(3, host_widgets, extras)
     Gtk.main()

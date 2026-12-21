@@ -11,7 +11,7 @@
 
 mod layout;
 mod marquee;
-mod media;
+pub(crate) mod media;
 mod system;
 mod window;
 

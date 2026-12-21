@@ -95,10 +95,13 @@ Crate choices:
   code. Pure Rust, async-free, one connection per helper, fd watched by GLib where needed.
 - **libnm is not used**: NetworkManager's few properties are read over D-Bus (saves the large
   libnm client the Python version holds).
-- **evdev** (or the `input` crate for libinput) for touchpad gestures in `mac-gestures`;
+- **libinput** for touchpad gestures in `mac-gestures`, opened at run time (`dlopen`, as the
+  Python version's ctypes did), so a missing library leaves only the gestures out;
   `touch-gestures` keeps XInput2 raw touch through x11rb, as now.
-- **libwnck is not wrapped**: what Wnck is used for (window list, full-screen and covered
-  checks) is done with EWMH through x11rb.
+- **libwnck is not wrapped** where EWMH through x11rb does the job (the island's full-screen
+  check, the widgets' covered check). Task View, the app switcher and Win+arrow snapping keep
+  libwnck itself (window list, stacking, close/activate/geometry as a pager), opened at run
+  time with a hand-written table of the ~30 calls they use, so they act exactly as before.
 - iio accelerometer: plain sysfs reads (`std::fs`), as now.
 - `pactl` stays a child process for now (same behaviour, same PipeWire path); moving to
   libpulse-binding is a later, optional saving.
@@ -111,8 +114,8 @@ Crate choices:
 Rust process. So while the move is going on:
 
 1. The Rust `cc-tray` does what is already ported (tray icons, the AT_SPI_BUS guard, Control
-   Center, the volume popup, the Blueman blocker, the island, the notification banners; more as
-   they are ported).
+   Center, the volume popup, the Blueman blocker, the island, the notification banners, the
+   touchpad gestures with Task View; more as they are ported).
 2. It starts **one** Python host for everything not yet ported: the Python `cc-tray` with
    `--rest`, kept at `~/.local/share/bobw/python/cc-tray`. With `--rest` the Python one shows no
    tray icons and skips the pieces the Rust one already has (each piece also steps aside on its
@@ -163,7 +166,11 @@ Always-running processes first, biggest saving first:
    lists. *(done: `rust/bobw/src/control_center/`, `rust/control-center`; hosted in the Rust
    `cc-tray`, which also reads `control-center.fifo` for `cc-open`. The Python host no longer
    loads libnm.)*
-5. `mac-gestures` (touchpad gestures, Task View).
+5. **`mac-gestures`**: libinput swipes on their own thread, Task View, the app switcher
+   (touchpad and Alt+Tab), Win+arrow snapping with Snap Assist, the touchscreen's gestures
+   through `win-snap.fifo`. *(done: `rust/bobw/src/gestures/`, `rust/mac-gestures`; hosted in
+   the Rust `cc-tray` while the gestures are switched on, with the same lock file, so the
+   autostarted `mac-gestures` still steps aside. The Python host no longer loads libwnck.)*
 6. `desktop-widgets` (System, Calendar, storage scan). After this the Python host is gone.
 7. `touch-gestures` with `tablet.py` and `swipe.py` (second-largest always-running process).
 8. `topbar-push`, `topbar-buttons-filter`, `fullscreen-edges`, `teams-fix` (pure X11, small,
@@ -320,3 +327,42 @@ removing one save the same `layout.json`, byte for byte. `pack` and `arrange` gi
 results as Python's on 400 random layouts (`cargo test`, with `BOBW_LAYOUT_CASES` pointing at
 the cases). Hosted: `cc-open` opens and closes it through the pipe, and a separate
 `control-center --bt` hands its request to `cc-tray` and exits.
+
+### After step 5 (touchpad gestures and Task View in Rust)
+
+`mac-gestures` on its own on a test display with four windows (its settings daemon and home
+kept apart), Task View and the switcher used three times, then 30 s measured:
+
+| | RSS | PSS | Private dirty |
+| --- | --- | --- | --- |
+| Python `mac-gestures` | 89 MB | 47 MB | 41 MB |
+| Rust `mac-gestures` | 48 MB | 17 MB | 13 MB |
+
+On the desktop, hosted: the Rust `cc-tray` with the gestures is 51 MB RSS / 19 MB PSS / 10 MB
+private, 0.2 % CPU idle (the touchpad thread sleeps in `poll` until a finger moves); the
+Python host (now only the desktop widgets) 103 MB RSS / 62 MB PSS / 53 MB private, 0.6 % CPU.
+Before this step they were 13 MB and 60 MB private: 10 MB less in all.
+
+Your wallpapers are large photos (5472 × 3648 and 7680 × 4320). Decoding one for Task View's
+blurred background takes tens of MB for a moment; the C allocator kept that memory after it
+was freed (cc-tray was at 23 MB private), so it is handed back (`malloc_trim`) once the
+wallpaper pictures are made. The blur itself is Pillow's GaussianBlur redone in Rust (the same
+code as the Control Center's cover backdrop); big photos are decoded straight at about screen
+size by gdk-pixbuf, as Pillow's `draft` did.
+
+Behaviour checked side by side with the Python one on two test displays with xfwm4 and five
+windows, driving both through `win-snap.fifo` and the keyboard and mouse (XTest). Every window
+position, the desktop, showing-the-desktop and every screenshot matched after each of these:
+Task View (with hover), Escape, the touchpad switcher (step, lift), Alt+Tab held with Tab
+twice, Win+Left with Snap Assist and a pick in it, Win+Up/Down/Right through quarter, half,
+maximized, restored and minimized and back up within 6 s, three-finger down and up (show the
+desktop and back), four-finger sideways (next desktop), Task View on an empty desktop and a
+click on another desktop, dragging a card up a little (it comes back) and flicking one away (the
+app closes), the close button in Task View, the switcher's cross and Delete, and a click on a
+switcher card. One difference was found and fixed: closing a window from the switcher made the
+panel smaller, but xfwm4 sometimes kept it at its old height when the resize came within a few
+ms of the close (the Python version was just slow enough never to hit this); the Rust one now
+checks the size 120 ms later and asks again. `mac-gestures --watch` finds the touchpad
+(`/dev/input/event7`) as the Python one does. Hosted: cc-tray holds `mac-gestures.lock`, a
+separate `mac-gestures` exits with "mac-gestures is already running", and Task View and
+Win+Left work through the pipe.
