@@ -189,8 +189,8 @@ Always-running processes first, biggest saving first:
    `tablet.py` stays for `touch-gestures-undo`, which uses it to put the settings back.)*
 8. `topbar-push`, `topbar-buttons-filter`, `fullscreen-edges`, `teams-fix` (pure X11, small,
    good x11rb exercises; can be done in parallel). *(`topbar-push` done: `rust/topbar-push`, a
-   program of its own on x11rb with no toolkit, so it stays tiny. `topbar-buttons-filter` done
-   the same way: `rust/topbar-buttons-filter`.)*
+   program of its own on x11rb with no toolkit, so it stays tiny. `topbar-buttons-filter` and
+   `fullscreen-edges` done the same way: `rust/topbar-buttons-filter`, `rust/fullscreen-edges`.)*
 9. `touch-to-laptop`, `auto-rotate`, `power-key-watch`, `dock-preview-center`.
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
@@ -525,3 +525,30 @@ Python one meant to count it (`desk != 0xFFFFFFFF`), but Xlib returns 32-bit pro
 sign-extended, so the comparison never matched and such windows were skipped. The same
 holds for `topbar-push`'s Rust version (windows on all workspaces are pushed and slide like
 the others).
+
+### After step 8: fullscreen-edges
+
+Started fresh on a test display with a full-screen window in front (when it checks the pointer
+10 times a second; with nothing full screen both sleep and use no CPU), 15 s to settle, then
+30 s measured:
+
+| | RSS | PSS | Private dirty | CPU while full screen |
+| --- | --- | --- | --- | --- |
+| Python `fullscreen-edges` | 13 MB | 5 MB | 5 MB | 1.37 % |
+| Rust `fullscreen-edges` | 3 MB | 1 MB | 0.2 MB | 0.63 % |
+
+The Rust one asks for the pointer and the screens in one go (one wait instead of two per
+check); what remains is x11rb's pure-Rust connection, about a dozen system calls per round
+trip. On the desktop after the switch: 2.6 MB RSS / 0.6 MB PSS / 0.2 MB private (the Python
+one: 9 MB RSS with 4 MB in swap).
+
+Behaviour checked against the Python one on a test display, with the test script as a small
+window manager logging every activation request (same requests, same order, same active window
+after each step): a window not full screen (nothing), resting on the top and bottom edges
+(focus to the desktop), passing by (nothing), staying in the bar or dock zone, back in the app
+(focus back), something else clicked meanwhile (left alone), the pointer held by another app
+or a mouse button held (nothing until released), a Teams pop-up focused over its full-screen
+call view (the call view gets the focus back), full screen ended meanwhile, a minimized
+full-screen window, and two screens (only back in the same screen gives the focus back).
+One small change: when nothing is full screen it also wakes for events that came in while it
+was asking the X server something (the Python one could sleep past those until the next one).
