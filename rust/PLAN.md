@@ -188,7 +188,8 @@ Always-running processes first, biggest saving first:
    `onboard-keys` stays Python: it runs Onboard's own layout code, once per keyboard size.
    `tablet.py` stays for `touch-gestures-undo`, which uses it to put the settings back.)*
 8. `topbar-push`, `topbar-buttons-filter`, `fullscreen-edges`, `teams-fix` (pure X11, small,
-   good x11rb exercises; can be done in parallel).
+   good x11rb exercises; can be done in parallel). *(`topbar-push` done: `rust/topbar-push`, a
+   program of its own on x11rb with no toolkit, so it stays tiny.)*
 9. `touch-to-laptop`, `auto-rotate`, `power-key-watch`, `dock-preview-center`.
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
@@ -463,3 +464,32 @@ Behaviour checked against the Python one:
 
 `onboard-keys` stays Python: it is Onboard's own layout code, run once per keyboard size.
 `tablet.py` stays installed for `touch-gestures-undo`, which uses it to put the settings back.
+
+### After step 8: topbar-push
+
+Started fresh on a test display with a hidden top bar, 20 s to settle, then 30 s measured:
+
+| | RSS | PSS | Private dirty | CPU |
+| --- | --- | --- | --- | --- |
+| Python `topbar-push` | 15 MB | 7 MB | 6 MB | 0.07 % |
+| Rust `topbar-push` | 3 MB | 1 MB | 0.2 MB | 0.00 % |
+
+On the desktop after the switch: 2.7 MB RSS / 0.7 MB PSS / 0.2 MB private, 0.05 % CPU over a
+minute (the Python one: 10 MB RSS with 5 MB in swap, 0.13 %).
+
+Behaviour checked against the Python one on a test display (Xvfb, xfwm4, a fake
+`xfce4-panel` dock window slid in and out by a script, a maximized app, and a remembered
+`chromium` window), recording the strut helpers, the bar's opacity and every window's
+position every 5 ms. The settled states after each step are the same, step for step (only
+the number of fade frames the recorder happened to catch differs):
+- a big new window of a remembered app opens immersive (toolbar tucked above the screen),
+  a small pop-up of it doesn't;
+- the bar fades in, then the maximized app steps down under it and the immersive window slides
+  down with it; hiding, the app steps up and the bar fades out;
+- with the pointer on the toolbar the immersive window stays down when the bar hides, and
+  tucks away once the pointer leaves;
+- an immersive window maximized by the window manager is put back; full screen (F11) drops
+  immersive mode;
+- the panel restarting (window gone, a new one), unmapped and mapped again;
+- two screens (Xvfb monitors), each with its own bar reserving only its own screen's strip;
+- SIGTERM and SIGINT, shown and hidden: the bar is left visible and the strip freed.

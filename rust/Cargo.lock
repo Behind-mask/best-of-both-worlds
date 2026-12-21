@@ -880,6 +880,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "topbar-push"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "x11rb",
+]
+
+[[package]]
 name = "touch-gestures"
 version = "0.1.0"
 dependencies = [
