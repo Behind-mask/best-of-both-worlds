@@ -10,6 +10,8 @@
 #   - the blueman tray blocker (holds org.blueman.Tray)
 #   - the notification banners (mac-notify), touchpad gestures and Task View (mac-gestures)
 #     and the desktop widgets (desktop-widgets), each only while it is switched on
+#   - the top-bar island (mac-island), which then also shows the volume and brightness levels
+#     and the charger, Bluetooth and Wi-Fi messages
 # Each of those scripts still works on its own if this one is not running: their own
 # autostart entries start a little later and step aside when this one already has them.
 import os, stat, subprocess, sys
@@ -23,6 +25,7 @@ CC = os.path.join(BIN, 'control-center')
 CC_FIFO = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or '/tmp', 'control-center.fifo')
 SIZE = 16
 cc_app = None            # the hosted Control Center (None: start it as its own program)
+MODS = {}                # hosted scripts, by module name
 
 
 def load(name, path):
@@ -31,6 +34,7 @@ def load(name, path):
     loader = importlib.machinery.SourceFileLoader(name, path)
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
     loader.exec_module(mod)
+    MODS[name] = mod
     return mod
 
 
@@ -216,9 +220,21 @@ def host_notifications():
 
 def host_widgets(extras):
     # a few seconds in, as their own autostart entry did: the desktop is up by then
-    extras.append(host('desktop widgets', lambda: load('desktop_widgets',
-                                                         os.path.join(BIN, 'desktop-widgets')).host()))
+    widgets = host('desktop widgets', lambda: load('desktop_widgets',
+                                                   os.path.join(BIN, 'desktop-widgets')).host())
+    extras.append(widgets)
+    extras.append(host('island', lambda: host_island(widgets)))
     return False
+
+
+def host_island(widgets):
+    """The top-bar island; it reads meetings from the Calendar widget when that runs here."""
+    island = load('mac_island', os.path.join(BIN, 'mac-island')).host(widgets)
+    if island is not None:
+        for name in ('volume_hud', 'mac_notify'):
+            if name in MODS:
+                MODS[name].ISLAND = island
+    return island
 
 
 def guard_a11y_bus():

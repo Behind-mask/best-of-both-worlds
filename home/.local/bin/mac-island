@@ -1,0 +1,1075 @@
+#!/usr/bin/env python3
+# A Dynamic Island for the top bar: a black pill at the top centre of the screen, like the
+# notch apps on a MacBook. It only shows when something is going on:
+#   - music or a video playing (any app that shows its media controls: browsers, Spotify, VLC...):
+#     the cover on the left, moving bars on the right
+#   - a timer you started (counts down on the right; chimes when it is done)
+#   - a meeting from the Calendar widget starting within 10 minutes (Join while it starts)
+#   - the volume and brightness keys (a level bar in the pill instead of the box at the bottom)
+#   - charger plugged in or out, Bluetooth devices, Wi-Fi (instead of a banner)
+# While the top bar is showing, a small empty pill sits in its middle too.
+# Rest the pointer on the pill (or tap it) and it opens: what is playing with its controls and
+# progress, your next meeting with a Join button, and a timer (1, 5, 10 or 25 minutes).
+# Usage: mac-island [--timer MINUTES | --cancel-timer | --quit]
+# cc-tray runs it inside its own process (less memory); on its own it is a fallback that steps
+# aside when cc-tray already has it. Undo: mac-island-undo
+import datetime as dt
+import math, os, re, subprocess, sys, threading, time, urllib.request
+import importlib.machinery, importlib.util
+import gi
+gi.require_version('Gtk', '3.0'); gi.require_version('Gdk', '3.0')
+gi.require_version('PangoCairo', '1.0'); gi.require_version('Wnck', '3.0')
+from gi.repository import Gtk, Gdk, GLib, Gio, GdkPixbuf, Pango, PangoCairo, Wnck
+import cairo
+
+APP_ID = 'local.bobw.Island'
+BIN = os.path.expanduser('~/.local/bin')
+WIN_W, WIN_H = 480, 240          # the window: room for the opened island and its shadow
+TOP = 3                          # gap between the screen's top edge and the pill
+IDLE = (126, 24)                 # the empty pill while the top bar is showing
+COMPACT = (232, 26)              # something live
+OPEN_W = 440
+HUD_MS = 1600
+EVENT_MS = 3400
+MEETING_SOON = dt.timedelta(minutes=10)
+MEETING_JOIN = dt.timedelta(minutes=15)   # Join shows this long before the start
+FONT = 'Inter, Roboto, sans-serif'
+CHIME = '/usr/share/sounds/freedesktop/stereo/complete.oga'
+WHITE = (1, 1, 1)
+DIM = (0.63, 0.63, 0.65)
+ORANGE = (1.0, 0.62, 0.04)
+GREEN = (0.19, 0.82, 0.35)
+BLUE = (0.04, 0.52, 1.0)
+
+
+def log(*a):
+    print('mac-island:', *a, file=sys.stderr)
+
+
+def rounded(cr, x, y, w, h, r):
+    r = max(0, min(r, w / 2, h / 2))
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    cr.close_path()
+
+
+def hex_rgb(s):
+    s = (s or '#0a84ff').lstrip('#')
+    return tuple(int(s[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+_icons = {}
+
+
+def icon(name, size, rgb=WHITE):
+    """A symbolic icon drawn in one colour (None when the theme has nothing by that name)."""
+    key = (name, size, rgb)
+    if key not in _icons:
+        theme = Gtk.IconTheme.get_default()
+        info = None
+        for n in (name, name.replace('-symbolic', '')):
+            info = theme.lookup_icon(n, size, Gtk.IconLookupFlags.FORCE_SIZE)
+            if info:
+                break
+        pb = None
+        if info:
+            fg = Gdk.RGBA(*rgb, 1)
+            try:
+                pb, _ = info.load_symbolic(fg, None, None, None)
+            except GLib.Error:
+                try:
+                    pb = info.load_icon()
+                except GLib.Error:
+                    pb = None
+        _icons[key] = pb
+    return _icons[key]
+
+
+def paint_icon(cr, name, x, y, size, rgb=WHITE, alpha=1):
+    pb = icon(name, size, rgb)
+    if pb:
+        Gdk.cairo_set_source_pixbuf(cr, pb, x, y)
+        cr.paint_with_alpha(alpha)
+
+
+def text(cr, s, x, y, size=10, bold=False, rgb=WHITE, alpha=1, width=None, align='left'):
+    """Draw one line of text with its top at y. Returns its width."""
+    layout = PangoCairo.create_layout(cr)
+    fd = Pango.FontDescription(FONT)
+    fd.set_absolute_size(size * Pango.SCALE * 96 / 72)
+    fd.set_weight(Pango.Weight.SEMIBOLD if bold else Pango.Weight.NORMAL)
+    layout.set_font_description(fd)
+    layout.set_text(s, -1)
+    if width:
+        layout.set_width(int(width * Pango.SCALE))
+        layout.set_ellipsize(Pango.EllipsizeMode.END)
+    w, h = layout.get_pixel_size()
+    if align == 'right':
+        x -= w
+    elif align == 'center':
+        x -= w / 2
+    cr.move_to(x, y)
+    cr.set_source_rgba(*rgb, alpha)
+    PangoCairo.show_layout(cr, layout)
+    return w
+
+
+def text_width(s, size=10, bold=False):
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
+    return text(cairo.Context(surf), s, 0, 0, size, bold, alpha=0)
+
+
+def mmss(seconds):
+    seconds = max(0, int(seconds))
+    if seconds >= 3600:
+        return '%d:%02d:%02d' % (seconds // 3600, seconds // 60 % 60, seconds % 60)
+    return '%d:%02d' % (seconds // 60, seconds % 60)
+
+
+def load_module(name, path):
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+# ---------------------------------------------------------------- what is playing (MPRIS)
+
+MPRIS = 'org.mpris.MediaPlayer2'
+MPATH = '/org/mpris/MediaPlayer2'
+
+
+class Media:
+    """Players that show media controls (MPRIS): browsers, Spotify, VLC, mpv, Rhythmbox..."""
+
+    def __init__(self, changed):
+        self.changed = changed
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.players = {}        # well-known name -> dict(owner, status, meta, since)
+        self.art = {}            # art URL -> pixbuf (None while loading)
+        self.position = (0, 0.0)  # (µs, when read)
+        self.bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
+                                  '/org/freedesktop/DBus', MPRIS, Gio.DBusSignalFlags.MATCH_ARG0_NAMESPACE,
+                                  self.owner_changed)
+        self.bus.signal_subscribe(None, 'org.freedesktop.DBus.Properties', 'PropertiesChanged', MPATH,
+                                  MPRIS + '.Player', Gio.DBusSignalFlags.NONE, self.props_changed)
+        self.bus.signal_subscribe(None, MPRIS + '.Player', 'Seeked', MPATH, None,
+                                  Gio.DBusSignalFlags.NONE, self.seeked)
+        self.bus.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'ListNames',
+                      None, GLib.VariantType('(as)'), Gio.DBusCallFlags.NONE, 2000, None, self.got_names)
+
+    def got_names(self, bus, res):
+        try:
+            names = bus.call_finish(res).unpack()[0]
+        except GLib.Error:
+            return
+        for n in names:
+            if n.startswith(MPRIS + '.'):
+                self.add(n)
+
+    def owner_changed(self, _c, _s, _p, _i, _sig, params):
+        name, old, new = params.unpack()
+        if not name.startswith(MPRIS + '.'):
+            return
+        if new:
+            self.add(name)
+        elif name in self.players:
+            del self.players[name]
+            self.changed()
+
+    def add(self, name):
+        def got_owner(bus, res):
+            try:
+                owner = bus.call_finish(res).unpack()[0]
+            except GLib.Error:
+                return
+            self.players[name] = dict(owner=owner, status='Stopped', meta={}, since=0, can=set())
+            self.bus.call(name, MPATH, 'org.freedesktop.DBus.Properties', 'GetAll',
+                          GLib.Variant('(s)', (MPRIS + '.Player',)), GLib.VariantType('(a{sv})'),
+                          Gio.DBusCallFlags.NONE, 2000, None, lambda b, r: self.got_all(name, b, r))
+        self.bus.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetNameOwner',
+                      GLib.Variant('(s)', (name,)), GLib.VariantType('(s)'), Gio.DBusCallFlags.NONE, 2000,
+                      None, got_owner)
+
+    def got_all(self, name, bus, res):
+        try:
+            props = bus.call_finish(res).unpack()[0]
+        except GLib.Error:
+            return
+        self.update(name, props)
+
+    def props_changed(self, _c, sender, _p, _i, _sig, params):
+        _iface, changed, _ = params.unpack()
+        for name, p in self.players.items():
+            if p['owner'] == sender:
+                self.update(name, changed)
+
+    def seeked(self, _c, sender, _p, _i, _sig, params):
+        if self.current() and self.players[self.current()]['owner'] == sender:
+            self.position = (params.unpack()[0], time.monotonic())
+
+    def update(self, name, props):
+        p = self.players.get(name)
+        if p is None:
+            return
+        if 'PlaybackStatus' in props:
+            if props['PlaybackStatus'] == 'Playing' and p['status'] != 'Playing':
+                p['since'] = time.monotonic()
+            p['status'] = props['PlaybackStatus']
+        if 'Metadata' in props:
+            p['meta'] = props['Metadata'] or {}
+            self.load_art(p['meta'].get('mpris:artUrl'))
+        for cap in ('CanGoNext', 'CanGoPrevious', 'CanPlay', 'CanPause', 'CanSeek'):
+            if cap in props:
+                (p['can'].add if props[cap] else p['can'].discard)(cap)
+        if name == self.current():
+            self.read_position()
+        self.changed()
+
+    def current(self):
+        """The player that started playing last; if none plays, the one paused last."""
+        best = None
+        for name, p in self.players.items():
+            if p['status'] == 'Stopped' or not p['meta'].get('xesam:title'):
+                continue
+            key = (p['status'] == 'Playing', p['since'])
+            if best is None or key > best[0]:
+                best = (key, name)
+        return best and best[1]
+
+    def playing(self):
+        c = self.current()
+        return bool(c) and self.players[c]['status'] == 'Playing'
+
+    def info(self):
+        c = self.current()
+        if not c:
+            return None
+        p = self.players[c]
+        m = p['meta']
+        artist = m.get('xesam:artist') or []
+        if isinstance(artist, str):
+            artist = [artist]
+        length = m.get('mpris:length') or 0
+        pos, when = self.position
+        if p['status'] == 'Playing':
+            pos += (time.monotonic() - when) * 1e6
+        return dict(title=m.get('xesam:title') or '', artist=', '.join(artist) or m.get('xesam:album') or '',
+                    art=self.art.get(m.get('mpris:artUrl')), playing=p['status'] == 'Playing',
+                    length=length / 1e6, pos=min(pos, length) / 1e6 if length else 0, can=p['can'],
+                    app=c[len(MPRIS) + 1:].split('.')[0])
+
+    def read_position(self):
+        c = self.current()
+        if not c:
+            return
+
+        def got(bus, res):
+            try:
+                self.position = (bus.call_finish(res).unpack()[0], time.monotonic())
+            except GLib.Error:
+                pass
+        self.bus.call(c, MPATH, 'org.freedesktop.DBus.Properties', 'Get',
+                      GLib.Variant('(ss)', (MPRIS + '.Player', 'Position')), GLib.VariantType('(v)'),
+                      Gio.DBusCallFlags.NONE, 1000, None, got)
+
+    def command(self, method):
+        c = self.current()
+        if c:
+            self.bus.call(c, MPATH, MPRIS + '.Player', method, None, None, Gio.DBusCallFlags.NONE,
+                          2000, None, None)
+
+    def load_art(self, url):
+        if not url or url in self.art:
+            return
+        if len(self.art) > 12:
+            self.art.clear()
+        self.art[url] = None
+
+        def done(data):
+            try:
+                if isinstance(data, bytes):
+                    loader = GdkPixbuf.PixbufLoader()
+                    loader.write(data); loader.close()
+                    pb = loader.get_pixbuf()
+                else:
+                    pb = GdkPixbuf.Pixbuf.new_from_file(data)
+                s = min(pb.get_width(), pb.get_height())     # square, from the middle
+                pb = pb.new_subpixbuf((pb.get_width() - s) // 2, (pb.get_height() - s) // 2, s, s)
+                self.art[url] = pb.scale_simple(112, 112, GdkPixbuf.InterpType.BILINEAR)
+                self.changed()
+            except Exception:
+                pass
+            return False
+
+        if url.startswith('file://'):
+            done(GLib.filename_from_uri(url)[0])
+        elif url.startswith(('http://', 'https://')):
+            def work():
+                try:
+                    req = urllib.request.Request(url, headers={'User-Agent': 'mac-island/1.0'})
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        data = r.read(5_000_000)
+                    GLib.idle_add(done, data)
+                except Exception:
+                    pass
+            threading.Thread(target=work, daemon=True).start()
+
+
+# ---------------------------------------------------------------- meetings
+
+class Meetings:
+    """Timed events from the Calendar widget's calendars. Uses the widget's own list when it
+    runs in this process; otherwise reads the same calendars itself."""
+
+    def __init__(self, widgets_app=None):
+        self.widgets_app = widgets_app
+        self.own = None
+
+    def events(self):
+        app = self.widgets_app
+        cal = app and getattr(app, 'windows', {}).get('calendar')
+        if cal is not None and getattr(cal, 'cals', None):
+            return cal.cals.events
+        if self.own is None:
+            try:
+                dw = load_module('desktop_widgets_for_island', os.path.join(BIN, 'desktop-widgets'))
+
+                class Shim:
+                    conf = dw.load_json(dw.CONF, {})
+                self.own = dw.Calendars(Shim(), lambda: None)
+                self.own.rebuild()
+                self.own.refresh()
+            except Exception as e:
+                log('no calendars:', repr(e))
+                self.own = False
+        return self.own.events if self.own else []
+
+    def next(self, now):
+        """The next (or current) timed event in the coming 12 hours."""
+        for e in self.events():
+            if e.all_day or e.end <= now:
+                continue
+            if e.start > now + dt.timedelta(hours=12):
+                break
+            return e
+        return None
+
+
+# ---------------------------------------------------------------- the island
+
+class Island:
+    def __init__(self, widgets_app=None):
+        self.alive = True
+        self.media = Media(self.soon)
+        self.meetings = Meetings(widgets_app)
+        self.cur = [IDLE[0], IDLE[1], IDLE[1] / 2]       # drawn width, height, corner radius
+        self.alpha = 0.0
+        self.mode = None
+        self.content = None          # what the pill shows (kept while it shrinks away)
+        self.anim = 0                # the animation's frame timer
+        self.slow = 0                # the slow tick while settled
+        self.hud = None              # dict(kind, level, icon, until)
+        self.event = None            # dict(icon, rgb, title, body, until)
+        self.hud_timer = 0
+        self.expanded = False
+        self.hover_timer = 0
+        self.leave_timer = 0
+        self.timer_end = None        # time.time() when the timer rings
+        self.timer_len = 0
+        self.timer_done = False
+        self.hits = []
+        self.bars_phase = 0.0
+        self.mon = None
+        self.bar_visible = False
+        self.fullscreen = False
+        self.pending = 0
+
+        self.win = Gtk.Window(type=Gtk.WindowType.POPUP)
+        self.win.set_title('mac-island')
+        vis = self.win.get_screen().get_rgba_visual()
+        if vis:
+            self.win.set_visual(vis)
+        self.win.set_app_paintable(True)
+        self.win.set_size_request(WIN_W, WIN_H)
+        self.win.set_keep_above(True)
+        self.win.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK |
+                            Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.ENTER_NOTIFY_MASK |
+                            Gdk.EventMask.LEAVE_NOTIFY_MASK | Gdk.EventMask.SCROLL_MASK |
+                            Gdk.EventMask.TOUCH_MASK)
+        self.win.connect('draw', self.on_draw)
+        self.win.connect('enter-notify-event', self.on_enter)
+        self.win.connect('leave-notify-event', self.on_leave)
+        self.win.connect('button-release-event', self.on_click)
+        self.win.connect('scroll-event', self.on_scroll)
+        self.win.realize()
+
+        self.wnck = Wnck.Screen.get_default()
+        self.wnck.force_update()
+        self.watched = {}
+        for sig in ('window-opened', 'window-closed', 'active-window-changed'):
+            self.wnck.connect(sig, lambda *a: self.rewatch())
+        self.rewatch()
+        scr = Gdk.Screen.get_default()
+        scr.connect('monitors-changed', lambda *a: self.soon())
+        scr.connect('size-changed', lambda *a: self.soon())
+        GLib.timeout_add_seconds(20, self.minute_tick)    # meetings come and go
+        self.soon()
+
+    # -- what is around us ------------------------------------------------
+
+    def rewatch(self):
+        """Follow the top bars (shown or tucked above the screen) and the active window."""
+        for w in self.wnck.get_windows():
+            x = w.get_xid()
+            if x in self.watched:
+                continue
+            if w.get_window_type() == Wnck.WindowType.DOCK:      # a top bar slides in or out
+                self.watched[x] = w.connect('geometry-changed', lambda *a: self.soon())
+            elif w.is_active():                                   # full screen on or off
+                self.watched[x] = w.connect('state-changed', lambda *a: self.soon())
+        alive = {w.get_xid() for w in self.wnck.get_windows()}
+        for x in [x for x in self.watched if x not in alive]:
+            del self.watched[x]
+        self.soon()
+
+    def monitors(self):
+        d = Gdk.Display.get_default()
+        return [d.get_monitor(i).get_geometry() for i in range(d.get_n_monitors())]
+
+    def look_around(self):
+        mons = self.monitors()
+        bar_mon = None
+        for w in self.wnck.get_windows():
+            if w.get_window_type() != Wnck.WindowType.DOCK:
+                continue
+            x, y, ww, hh = w.get_geometry()
+            for g in mons:
+                if ww == g.width and x == g.x and 16 <= hh <= 60 and g.y <= y <= g.y + 4:
+                    bar_mon = g
+        self.bar_visible = bar_mon is not None
+        if bar_mon is not None:
+            mon = bar_mon
+        else:
+            seat = Gdk.Display.get_default().get_default_seat()
+            _s, px, py = seat.get_pointer().get_position()
+            mon = next((g for g in mons if g.x <= px < g.x + g.width and g.y <= py < g.y + g.height),
+                       None) or (mons[0] if mons else None)
+        self.mon = mon
+        act = self.wnck.get_active_window()
+        self.fullscreen = False
+        if act is not None and act.is_fullscreen() and mon is not None:
+            x, y, ww, hh = act.get_geometry()
+            self.fullscreen = mon.x <= x + ww // 2 < mon.x + mon.width and mon.y <= y + hh // 2 < mon.y + mon.height
+
+    # -- what to show -----------------------------------------------------
+
+    def meeting(self, now):
+        e = self.meetings.next(now)
+        if e is None:
+            return None, False
+        live = e.start - MEETING_SOON <= now < min(e.end, e.start + dt.timedelta(minutes=10))
+        return e, live
+
+    def decide(self):
+        """(mode, size) for right now."""
+        t = time.time()
+        if self.hud and self.hud['until'] > t:
+            return 'hud', (max(COMPACT[0] + 60, 290), 30)
+        if self.event and self.event['until'] > t:
+            ev = self.event
+            w = 58 + max(text_width(ev['title'], 10, True), text_width(ev['body'], 9)) + 22
+            return 'event', (min(max(w, COMPACT[0] + 40), OPEN_W), 44)
+        if self.expanded:
+            return 'open', (OPEN_W, self.open_height())
+        now = dt.datetime.now().astimezone()
+        live = self.timer_done or self.timer_end or self.meeting(now)[1] or self.media.playing()
+        if live and not self.fullscreen:
+            return 'live', COMPACT
+        if self.bar_visible and not self.fullscreen:
+            return 'idle', IDLE
+        return None, IDLE
+
+    def open_height(self):
+        h = 14
+        if self.media.info():
+            h += 92
+        if self.meetings.next(dt.datetime.now().astimezone()):
+            h += 46
+        h += 40                      # timer row
+        return h + 10
+
+    def soon(self, *_):
+        if not self.pending:
+            self.pending = GLib.idle_add(self.refresh)
+        return False
+
+    def refresh(self):
+        self.pending = 0
+        if not self.alive:
+            return False
+        self.look_around()
+        mode, size = self.decide()
+        if mode is not None:
+            self.content = mode
+        self.mode = mode
+        self.target = (size[0], size[1], 22 if mode in ('open',) else size[1] / 2)
+        self.target_alpha = 1.0 if mode else 0.0
+        if mode and self.mon is not None:
+            if not self.win.get_visible():
+                self.cur = [IDLE[0] * 0.6, IDLE[1] * 0.7, IDLE[1] * 0.35]
+                self.alpha = 0.0
+            self.win.move(self.mon.x + (self.mon.width - WIN_W) // 2, self.mon.y)
+            if not self.win.get_visible():
+                self.win.show()
+                self.shape()
+        self.start_anim()
+        return False
+
+    def start_anim(self):
+        if self.slow:                # a slow tick waits: animate now instead
+            GLib.source_remove(self.slow)
+            self.slow = 0
+        if not self.anim:
+            self.last_frame = time.monotonic()
+            self.anim = GLib.timeout_add(16, self.frame)
+
+    def needs_ticks(self):
+        """Something moving: the bars while music plays, a running timer, the open view."""
+        return self.win.get_visible() and self.mode is not None and (
+            self.content in ('open', 'hud') or self.timer_end or
+            (self.content == 'live' and self.media.playing()))
+
+    def frame(self):
+        now = time.monotonic()
+        dt_ = min(0.05, now - self.last_frame)
+        self.last_frame = now
+        k = 1 - math.exp(-dt_ * 16)          # quick spring-like ease
+        moving = False
+        for i in range(3):
+            d = self.target[i] - self.cur[i]
+            if abs(d) > 0.3:
+                self.cur[i] += d * k
+                moving = True
+            else:
+                self.cur[i] = self.target[i]
+        da = self.target_alpha - self.alpha
+        if abs(da) > 0.02:
+            self.alpha += da * min(1, k * 1.4)
+            moving = True
+        else:
+            self.alpha = self.target_alpha
+        self.bars_phase += dt_
+        if self.alpha == 0 and self.mode is None:
+            self.win.hide()
+            self.content = None
+        else:
+            self.shape()
+            self.win.queue_draw()
+        if moving:
+            return True
+        # settled: keep a slow tick only while something moves on its own
+        self.anim = 0
+        if self.needs_ticks():
+            fps = 12 if self.content == 'live' and self.media.playing() and not self.timer_end else 2
+            if self.content in ('open', 'hud'):
+                fps = 4
+            self.slow = GLib.timeout_add(1000 // fps, self.slow_tick)
+        return False
+
+    def slow_tick(self):
+        self.slow = 0
+        if self.timer_end and time.time() >= self.timer_end:
+            self.ring()
+        self.last_frame = time.monotonic()
+        self.bars_phase += 1 / 12
+        mode, size = self.decide()
+        if mode != self.mode or (mode == 'open' and size[1] != self.target[1]):
+            self.refresh()
+            return False
+        self.win.queue_draw()
+        if self.needs_ticks():
+            self.start_anim()
+        return False
+
+    def minute_tick(self):
+        if not self.alive:
+            return False
+        if self.timer_end and time.time() >= self.timer_end:
+            self.ring()
+        self.soon()
+        return True
+
+    def pill_rect(self):
+        w, h, r = self.cur
+        return (WIN_W - w) / 2, TOP, w, h, r
+
+    def shape(self):
+        x, y, w, h, _r = self.pill_rect()
+        reg = cairo.Region(cairo.RectangleInt(int(x), int(y), int(math.ceil(w)), int(math.ceil(h))))
+        gw = self.win.get_window()
+        if gw:
+            gw.input_shape_combine_region(reg, 0, 0)
+
+    # -- drawing ----------------------------------------------------------
+
+    def on_draw(self, _w, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        if self.alpha <= 0.01:
+            return True
+        x, y, w, h, r = self.pill_rect()
+        # soft shadow under the opened island
+        if h > 40:
+            for i, a in ((6, 0.05), (3, 0.08)):
+                rounded(cr, x - i, y, w + 2 * i, h + i * 1.6, r + i)
+                cr.set_source_rgba(0, 0, 0, a * self.alpha)
+                cr.fill()
+        rounded(cr, x, y, w, h, r)
+        cr.set_source_rgba(0, 0, 0, self.alpha)
+        cr.fill()
+        # the content fades in once the pill has (nearly) its new size
+        tw, th = self.target[0], self.target[1]
+        off = max(abs(tw - w) / max(tw, 1), abs(th - h) / max(th, 1))
+        a = self.alpha * max(0.0, 1 - off * 4)
+        self.hits = []
+        if a <= 0.02 or self.content is None:
+            return True
+        cr.save()
+        rounded(cr, x, y, w, h, r)
+        cr.clip()
+        getattr(self, 'draw_' + self.content)(cr, x, y, w, h, a)
+        cr.restore()
+        return True
+
+    def draw_idle(self, cr, x, y, w, h, a):
+        pass
+
+    def bars(self, cr, x, y, h, a, rgb=WHITE):
+        """Four little bars bouncing to the music."""
+        playing = self.media.playing()
+        for i in range(4):
+            v = 0.35 + 0.65 * abs(math.sin(self.bars_phase * (5.2 + i * 1.7) + i * 1.3)) if playing else 0.3
+            bh = max(3, h * v)
+            rounded(cr, x + i * 4.5, y + (h - bh) / 2, 2.6, bh, 1.3)
+            cr.set_source_rgba(*rgb, a)
+            cr.fill()
+
+    def art(self, cr, info, x, y, size, radius, a):
+        pb = info and info.get('art')
+        if pb:
+            cr.save()
+            rounded(cr, x, y, size, size, radius)
+            cr.clip()
+            cr.translate(x, y)
+            cr.scale(size / pb.get_width(), size / pb.get_height())
+            Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+            cr.paint_with_alpha(a)
+            cr.restore()
+        else:
+            rounded(cr, x, y, size, size, radius)
+            cr.set_source_rgba(0.22, 0.22, 0.24, a)
+            cr.fill()
+            s = int(size * 0.6)
+            paint_icon(cr, 'audio-x-generic-symbolic', x + (size - s) / 2, y + (size - s) / 2, s, WHITE, a)
+
+    def draw_live(self, cr, x, y, w, h, a):
+        now = dt.datetime.now().astimezone()
+        e, meeting_live = self.meeting(now)
+        L, R, cy = x + 9, x + w - 11, y + h / 2
+        if self.timer_done:
+            paint_icon(cr, 'alarm-symbolic', L, cy - 8, 16, ORANGE, a)
+            text(cr, 'Timer done', R, cy - 8, 10, True, ORANGE, a, align='right')
+        elif meeting_live:
+            paint_icon(cr, 'x-office-calendar-symbolic', L, cy - 8, 16, hex_rgb(e.color), a)
+            if now >= e.start:
+                text(cr, 'Join' if e.link else 'Now', R, cy - 8, 10, True, GREEN, a, align='right')
+            else:
+                mins = int(math.ceil((e.start - now).total_seconds() / 60))
+                text(cr, 'in %d min' % mins, R, cy - 8, 10, True, WHITE, a, align='right')
+        elif self.timer_end:
+            paint_icon(cr, 'alarm-symbolic', L, cy - 8, 16, ORANGE, a)
+            text(cr, mmss(self.timer_end - time.time() + 0.99), R, cy - 8, 10.5, True, ORANGE, a,
+                 align='right')
+        else:
+            self.art(cr, self.media.info(), L - 2, cy - 9, 18, 5, a)
+            self.bars(cr, R - 15, cy - 7, 14, a, GREEN)
+
+    def draw_hud(self, cr, x, y, w, h, a):
+        hud = self.hud
+        cy = y + h / 2
+        paint_icon(cr, hud['icon'], x + 14, cy - 8, 16, WHITE, a)
+        bx, bw = x + 42, w - 42 - 52
+        rounded(cr, bx, cy - 3, bw, 6, 3)
+        cr.set_source_rgba(1, 1, 1, 0.22 * a)
+        cr.fill()
+        lvl = max(0, min(100, hud['level'])) / 100
+        if lvl > 0:
+            rounded(cr, bx, cy - 3, max(6, bw * lvl), 6, 3)
+            cr.set_source_rgba(1, 1, 1, a)
+            cr.fill()
+        text(cr, '%d' % round(hud['level']), x + w - 16, cy - 8, 10, True, DIM, a, align='right')
+
+    def draw_event(self, cr, x, y, w, h, a):
+        ev = self.event
+        cy = y + h / 2
+        cr.arc(x + 25, cy, 14, 0, 2 * math.pi)
+        cr.set_source_rgba(*ev['rgb'], a)
+        cr.fill()
+        paint_icon(cr, ev['icon'], x + 17, cy - 8, 16, WHITE, a)
+        text(cr, ev['title'], x + 48, cy - 15, 10, True, WHITE, a, width=w - 48 - 18)
+        text(cr, ev['body'], x + 48, cy + 1, 9, False, DIM, a, width=w - 48 - 18)
+
+    def button(self, cr, label, x, y, w, h, bg, fg, a, action, bold=True):
+        rounded(cr, x, y, w, h, h / 2)
+        cr.set_source_rgba(*bg, a)
+        cr.fill()
+        text(cr, label, x + w / 2, y + (h - 15) / 2, 9.5, bold, fg, a, align='center')
+        self.hits.append(((x, y, w, h), action))
+
+    def icon_button(self, cr, name, cx, cy, size, a, action, enabled=True):
+        paint_icon(cr, name, cx - size / 2, cy - size / 2, size, WHITE, a * (1 if enabled else 0.35))
+        if enabled:
+            self.hits.append(((cx - size / 2 - 6, cy - size / 2 - 6, size + 12, size + 12), action))
+
+    def draw_open(self, cr, x, y, w, h, a):
+        cy = y + 14
+        L, R = x + 18, x + w - 18
+        info = self.media.info()
+        now = dt.datetime.now().astimezone()
+        if info:
+            self.art(cr, info, L, cy, 58, 12, a)
+            tx = L + 70
+            text(cr, info['title'], tx, cy + 4, 11, True, WHITE, a, width=R - tx - 130)
+            text(cr, info['artist'] or info['app'].capitalize(), tx, cy + 24, 9.5, False, DIM, a,
+                 width=R - tx - 130)
+            self.bars(cr, tx + 1, cy + 44, 10, a * 0.9, GREEN)
+            bcy = cy + 22
+            can = info['can']
+            self.icon_button(cr, 'media-skip-backward-symbolic', R - 104, bcy, 20, a,
+                             lambda: self.media.command('Previous'), 'CanGoPrevious' in can)
+            self.icon_button(cr, 'media-playback-pause-symbolic' if info['playing'] else
+                             'media-playback-start-symbolic', R - 60, bcy, 26, a,
+                             lambda: self.media.command('PlayPause'))
+            self.icon_button(cr, 'media-skip-forward-symbolic', R - 16, bcy, 20, a,
+                             lambda: self.media.command('Next'), 'CanGoNext' in can)
+            py = cy + 68
+            if info['length']:
+                text(cr, mmss(info['pos']), L, py - 6, 8.5, False, DIM, a)
+                text(cr, '-' + mmss(info['length'] - info['pos']), R, py - 6, 8.5, False, DIM, a,
+                     align='right')
+                bx, bw = L + 40, R - L - 84
+                rounded(cr, bx, py + 1, bw, 4, 2)
+                cr.set_source_rgba(1, 1, 1, 0.2 * a)
+                cr.fill()
+                rounded(cr, bx, py + 1, max(4, bw * info['pos'] / info['length']), 4, 2)
+                cr.set_source_rgba(1, 1, 1, 0.85 * a)
+                cr.fill()
+            cy += 92
+        e = self.meetings.next(now)
+        if e:
+            rounded(cr, L, cy + 2, 4, 32, 2)
+            cr.set_source_rgba(*hex_rgb(e.color), a)
+            cr.fill()
+            text(cr, e.title, L + 14, cy + 1, 10.5, True, WHITE, a, width=R - L - 110)
+            if e.start <= now:
+                when = 'Now · until %s' % e.end.strftime('%-I:%M %p')
+            else:
+                mins = int(math.ceil((e.start - now).total_seconds() / 60))
+                rel = 'in %d min' % mins if mins < 60 else 'in %d h %d min' % (mins // 60, mins % 60) \
+                    if mins % 60 else 'in %d h' % (mins // 60)
+                when = '%s – %s · %s' % (e.start.strftime('%-I:%M'), e.end.strftime('%-I:%M %p'), rel)
+            text(cr, when, L + 14, cy + 19, 9, False, DIM, a, width=R - L - 110)
+            if e.link and e.start - MEETING_JOIN <= now < e.end:
+                self.button(cr, 'Join', R - 64, cy + 5, 64, 26, GREEN, WHITE, a,
+                            lambda u=e.link: self.join(u))
+            cy += 46
+        # timer
+        paint_icon(cr, 'alarm-symbolic', L, cy + 8, 16, ORANGE, a)
+        if self.timer_end:
+            left = self.timer_end - time.time()
+            text(cr, mmss(left + 0.99), L + 26, cy + 4, 13, True, ORANGE, a)
+            bx = L + 26 + 70
+            bw = R - 90 - bx
+            rounded(cr, bx, cy + 14, bw, 4, 2)
+            cr.set_source_rgba(1, 1, 1, 0.18 * a)
+            cr.fill()
+            frac = max(0, min(1, left / max(1, self.timer_len)))
+            rounded(cr, bx, cy + 14, max(4, bw * frac), 4, 2)
+            cr.set_source_rgba(*ORANGE, a)
+            cr.fill()
+            self.button(cr, 'Cancel', R - 74, cy + 3, 74, 26, (0.25, 0.25, 0.27), WHITE, a, self.cancel_timer)
+        elif self.timer_done:
+            text(cr, 'Timer done', L + 26, cy + 6, 11, True, ORANGE, a)
+            self.button(cr, 'OK', R - 60, cy + 3, 60, 26, ORANGE, (0, 0, 0), a, self.dismiss_done)
+        else:
+            text(cr, 'Timer', L + 26, cy + 6, 11, True, WHITE, a)
+            bx = R
+            for mins in (25, 10, 5, 1):
+                lab = '%d min' % mins
+                bw = text_width(lab, 9.5, True) + 22
+                bx -= bw
+                self.button(cr, lab, bx, cy + 3, bw, 26, (0.25, 0.25, 0.27), WHITE, a,
+                            lambda m=mins: self.start_timer(m * 60))
+                bx -= 8
+
+    # -- pointer and touch ------------------------------------------------
+
+    def inside(self, ev):
+        x, y, w, h, _r = self.pill_rect()
+        return x <= ev.x <= x + w and y <= ev.y <= y + h
+
+    def on_enter(self, _w, ev):
+        if self.leave_timer:
+            GLib.source_remove(self.leave_timer); self.leave_timer = 0
+        if self.mode in ('idle', 'live') and not self.hover_timer and \
+                ev.get_source_device().get_source() != Gdk.InputSource.TOUCHSCREEN:
+            self.hover_timer = GLib.timeout_add(220, self.hover_open)
+        return False
+
+    def hover_open(self):
+        self.hover_timer = 0
+        self.set_expanded(True)
+        return False
+
+    def on_leave(self, _w, ev):
+        if ev.detail == Gdk.NotifyType.INFERIOR:
+            return False
+        if self.hover_timer:
+            GLib.source_remove(self.hover_timer); self.hover_timer = 0
+        if self.expanded and not self.leave_timer:
+            self.leave_timer = GLib.timeout_add(450, self.leave_close)
+        return False
+
+    def leave_close(self):
+        self.leave_timer = 0
+        self.set_expanded(False)
+        return False
+
+    def set_expanded(self, on):
+        if on and not self.expanded:
+            self.media.read_position()
+        self.expanded = on
+        self.soon()
+
+    def on_click(self, _w, ev):
+        if ev.button != 1:
+            return False
+        if self.content == 'open':
+            for (x, y, w, h), action in self.hits:
+                if x <= ev.x <= x + w and y <= ev.y <= y + h:
+                    action()
+                    self.soon()
+                    return True
+            if not self.inside(ev):
+                self.set_expanded(False)
+            elif ev.get_source_device().get_source() == Gdk.InputSource.TOUCHSCREEN:
+                self.set_expanded(False)          # a tap on an empty spot closes it again
+            return True
+        if self.content == 'event':
+            self.event = None
+            self.soon()
+            return True
+        if self.timer_done:
+            self.dismiss_done()
+            return True
+        if self.hover_timer:
+            GLib.source_remove(self.hover_timer); self.hover_timer = 0
+        self.set_expanded(True)
+        return True
+
+    def on_scroll(self, _w, ev):
+        return True
+
+    def join(self, url):
+        self.set_expanded(False)
+        try:
+            Gio.AppInfo.launch_default_for_uri(url, None)
+        except GLib.Error:
+            subprocess.Popen(['xdg-open', url])
+
+    # -- the timer --------------------------------------------------------
+
+    def start_timer(self, seconds):
+        self.timer_len = seconds
+        self.timer_end = time.time() + seconds
+        self.timer_done = False
+        self.soon()
+
+    def cancel_timer(self):
+        self.timer_end = None
+        self.soon()
+
+    def dismiss_done(self):
+        self.timer_done = False
+        self.soon()
+
+    def ring(self):
+        self.timer_end = None
+        self.timer_done = True
+        try:
+            subprocess.Popen(['paplay', CHIME], stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+        self.soon()
+        GLib.timeout_add_seconds(60, lambda: (self.dismiss_done() if self.timer_done else None, False)[1])
+
+    # -- what the volume popup and the notifications hand over ------------
+
+    def level(self, kind, value, icon_name=None):
+        """The volume or brightness keys: shown in the pill. True when shown here."""
+        if not self.alive:
+            return False
+        if not icon_name:
+            if kind == 'brightness':
+                icon_name = 'display-brightness-symbolic'
+            else:
+                icon_name = 'audio-volume-muted-symbolic' if value <= 0 else \
+                    'audio-volume-high-symbolic' if value > 66 else \
+                    'audio-volume-medium-symbolic' if value > 33 else 'audio-volume-low-symbolic'
+        self.hud = dict(kind=kind, level=value, icon=icon_name, until=time.time() + HUD_MS / 1000)
+        self.timeout_refresh(HUD_MS)
+        self.soon()
+        return True
+
+    def announce(self, icon_name, colour, title, body):
+        """Charger, Bluetooth, Wi-Fi: a short message in the pill instead of a banner."""
+        if not self.alive:
+            return False
+        self.event = dict(icon=icon_name, rgb=hex_rgb(colour), title=title, body=body,
+                          until=time.time() + EVENT_MS / 1000)
+        self.timeout_refresh(EVENT_MS)
+        self.soon()
+        return True
+
+    def timeout_refresh(self, ms):
+        if self.hud_timer:
+            GLib.source_remove(self.hud_timer)
+
+        def done():
+            self.hud_timer = 0
+            self.soon()
+            return False
+        self.hud_timer = GLib.timeout_add(ms + 20, done)
+
+    # -- command line -----------------------------------------------------
+
+    def command_line(self, app, cl):
+        args = cl.get_arguments()[1:]
+        if '--quit' in args:
+            self.quit(app)
+        elif '--timer' in args:
+            i = args.index('--timer')
+            try:
+                self.start_timer(max(1, int(float(args[i + 1]) * 60)))
+            except (IndexError, ValueError):
+                cl.printerr('mac-island: --timer needs minutes, e.g. --timer 5\n')
+                return 1
+        elif '--cancel-timer' in args:
+            self.cancel_timer()
+        return 0
+
+    def quit(self, app):
+        self.alive = False
+        self.win.destroy()
+        if isinstance(app, Gtk.Application):
+            app.quit()
+        else:
+            app.release()
+
+
+def add_actions(app, get_island):
+    """What other programs (mac-notify, volume-hud running on their own) call over D-Bus, through
+    org.gtk.Actions on /local/bobw/Island: "level" (sds: kind, value, icon) and "announce"
+    (ssss: icon, colour, title, body)."""
+    def level(_a, v):
+        kind, value, name = v.unpack()
+        if get_island():
+            get_island().level(kind, value, name or None)
+
+    def announce(_a, v):
+        if get_island():
+            get_island().announce(*v.unpack())
+    for name, sig, fn in (('level', '(sds)', level), ('announce', '(ssss)', announce)):
+        a = Gio.SimpleAction.new(name, GLib.VariantType(sig))
+        a.connect('activate', fn)
+        app.add_action(a)
+
+
+class Link:
+    """For mac-notify and volume-hud: hands a level or a message to the island in another
+    process. level() and announce() say False when no island runs (show it yourself then)."""
+    PATH = '/' + APP_ID.replace('.', '/')
+
+    def __init__(self):
+        self.up = False
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        Gio.bus_watch_name_on_connection(self.bus, APP_ID, Gio.BusNameWatcherFlags.NONE,
+                                         lambda *a: setattr(self, 'up', True),
+                                         lambda *a: setattr(self, 'up', False))
+
+    def call(self, action, param):
+        if not self.up:
+            return False
+        self.bus.call(APP_ID, self.PATH, 'org.gtk.Actions', 'Activate',
+                      GLib.Variant('(sava{sv})', (action, [param], {})), None,
+                      Gio.DBusCallFlags.NONE, 1000, None, None)
+        return True
+
+    def level(self, kind, value, icon_name=None):
+        return self.call('level', GLib.Variant('(sds)', (kind, float(value), icon_name or '')))
+
+    def announce(self, icon_name, colour, title, body):
+        return self.call('announce', GLib.Variant('(ssss)', (icon_name, colour, title, body)))
+
+
+def enabled():
+    try:
+        with open(os.path.expanduser('~/.config/autostart/mac-island.desktop')) as f:
+            return not re.search(r'^Hidden\s*=\s*true', f.read(), re.M | re.I)
+    except OSError:
+        return False
+
+
+def host(widgets_app=None):
+    """For cc-tray: run the island inside the calling program. None when it is switched off
+    or a separate mac-island already runs."""
+    if not enabled():
+        return None
+    app = Gio.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+    holder = {}
+    app.connect('command-line', lambda a, cl: holder['island'].command_line(a, cl) if 'island' in holder else 0)
+    add_actions(app, lambda: holder.get('island'))
+    app.register(None)
+    if app.get_is_remote():
+        return None
+    app.hold()
+    holder['island'] = Island(widgets_app)
+    holder['island'].app = app
+    return holder['island']
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.island = None
+        add_actions(self, lambda: self.island)
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        self.hold()
+        self.island = Island()
+
+    def do_command_line(self, cl):
+        return self.island.command_line(self, cl)
+
+
+if __name__ == '__main__':
+    GLib.set_prgname('mac-island')
+    sys.exit(App().run(sys.argv))

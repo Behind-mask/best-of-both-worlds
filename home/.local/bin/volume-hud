@@ -13,6 +13,7 @@ APP_ID = 'local.bobw.VolumeHUD'
 SEGMENTS = 16
 STEP = 5          # percent per key press (same as macOS' 1/16 steps)
 HIDE_MS = 1600
+ISLAND = None     # set by cc-tray when the top-bar island (mac-island) runs: the level shows there
 
 CSS = b"""
 window.hud { background: transparent; }
@@ -35,13 +36,33 @@ def get_volume():
     return vol, muted
 
 
+def island_link():
+    """The top-bar island (mac-island) in another process, or None when it is not installed."""
+    path = os.path.expanduser('~/.local/bin/mac-island')
+    if not os.path.exists(path):
+        return None
+    try:
+        import importlib.machinery, importlib.util
+        sys.dont_write_bytecode = True
+        loader = importlib.machinery.SourceFileLoader('mac_island_link', path)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('mac_island_link', loader))
+        loader.exec_module(mod)
+        return mod.Link()
+    except Exception as e:
+        print('no island link:', repr(e), file=sys.stderr)
+        return None
+
+
 class Popup:
     """The popup and its key pipe. Used by the HUD app below, and hosted by cc-tray
     (which runs it in its own always-running process to save memory)."""
     win = None
     timer = None
 
+    link = None
+
     def setup(self):
+        self.link = island_link()
         prov = Gtk.CssProvider(); prov.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -115,6 +136,11 @@ class Popup:
 
     def show_level(self):
         vol, muted = get_volume()
+        island = ISLAND or self.link
+        if island is not None and island.level('volume', 0 if muted else vol):
+            if self.win is not None:
+                self.win.hide()
+            return False
         on = 0 if muted else round(vol / 100 * SEGMENTS)
         for i, s in enumerate(self.segs):
             ctx = s.get_style_context()

@@ -28,6 +28,9 @@ GAP = 10             # gap between cards
 MAX_CARDS = 4
 DEFAULT_SECONDS = 6
 MAX_BROWSER_SECONDS = 7
+# Set by cc-tray when the top-bar island (mac-island) runs: charger, Bluetooth and Wi-Fi
+# messages and the brightness popup show in the island instead of as banners.
+ISLAND = None
 TEAMS_HOSTS = ('teams.cloud.microsoft', 'teams.microsoft.com', 'teams.live.com')
 TEAMS_ICON = os.path.expanduser(
     '~/.local/share/icons/hicolor/512x512/apps/brave-ompifgpmddkgmclendfeacglnodjjndh-Default.png')
@@ -395,6 +398,23 @@ class Banner:
         return False
 
 
+def island_link():
+    """The top-bar island (mac-island) in another process, or None when it is not installed."""
+    path = os.path.expanduser('~/.local/bin/mac-island')
+    if not os.path.exists(path):
+        return None
+    try:
+        import importlib.machinery, importlib.util
+        sys.dont_write_bytecode = True
+        loader = importlib.machinery.SourceFileLoader('mac_island_link', path)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('mac_island_link', loader))
+        loader.exec_module(mod)
+        return mod.Link()
+    except Exception as e:
+        print('no island link:', repr(e), file=sys.stderr)
+        return None
+
+
 class Manager:
     def __init__(self):
         self.banners = []      # newest first
@@ -403,6 +423,7 @@ class Manager:
         self.tags = {}
         self.tick = None
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.link = island_link()
         self.css = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_screen(
             Gdk.Screen.get_default(), self.css, Gtk.STYLE_PROVIDER_PRIORITY_USER + 10)
@@ -595,12 +616,26 @@ class Manager:
             play('phone-incoming-call' if call else 'message-new-instant')
         value = hints.get('value')
         tag = hints.get('x-canonical-private-synchronous')
+        island = ISLAND or self.link
+        if value is not None and island is not None and not acts:
+            # a level popup (brightness keys from the power manager, ...): one bar in the island
+            what = (app_icon + ' ' + app + ' ' + summary).lower()
+            kind = 'brightness' if 'bright' in what else 'volume' if ('volume' in what or 'audio' in what) else 'level'
+            name = app_icon if app_icon.endswith('-symbolic') else \
+                {'brightness': 'display-brightness-symbolic'}.get(kind) or (app_icon + '-symbolic' if app_icon else None)
+            if island.level(kind, value, name if kind != 'volume' else None):
+                return replaces or self.new_id()
         spec = dict(title=summary or app, body=markup(body), source=source, icon=icon, thumb=image,
                     round=round_thumb, actions=acts, critical=critical, seconds=seconds, value=value,
                     buttons=[(k, v) for k, v in acts.items() if k != 'default' and v][:3])
         return self.show(spec, replaces, ('sync', tag) if tag else None)
 
     def event(self, tag, icon, colour, title, body, critical=False):
+        island = ISLAND or self.link
+        if island is not None and not critical and (tag in ('power', 'wifi') or
+                                                    (isinstance(tag, tuple) and tag[0] == 'bt')):
+            if not self.do_not_disturb() and island.announce(icon, colour, title, body):
+                return
         spec = dict(title=title, body=GLib.markup_escape_text(body), icon=lambda: tile(icon, colour),
                     actions={}, buttons=[], critical=critical,
                     seconds=0 if critical else DEFAULT_SECONDS)

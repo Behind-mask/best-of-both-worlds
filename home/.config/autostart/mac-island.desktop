@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Top-bar island
+Comment=Dynamic Island-style pill in the top bar: music, timer, meetings, volume
+# cc-tray shows the island itself; this later start is the fallback (it steps aside)
+Exec=sh -c 'sleep 10; exec @HOME@/.local/bin/mac-island'
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
