@@ -20,6 +20,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-uninstall"
+version = "0.1.0"
+dependencies = [
+ "gdk",
+ "gio",
+ "glib",
+ "gtk",
+ "libc",
+ "regex",
+]
+
+[[package]]
 name = "atk"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

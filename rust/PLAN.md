@@ -204,7 +204,8 @@ Always-running processes first, biggest saving first:
     `rust/immersive-toggle`, x11rb only. `mac-power` done: `rust/mac-power`, GTK 3 as before. `dock-recents`
     done: `rust/dock-recents`, GIO only for other apps, SQLite loaded when needed.
     `system-settings` done: `rust/system-settings`, GTK 3 as before, with the Network, Wallpaper
-    and Default Apps pages built in and NetworkManager's libnm loaded when Network opens.)*
+    and Default Apps pages built in and NetworkManager's libnm loaded when Network opens.
+    `app-uninstall` done: `rust/app-uninstall`, GTK 3 as before.)*
 
 Stays as shell: `volume-key`, `cc-open`, `clipboard-popup`, `clipman-start`, `menu-popup`,
 `mac-lock`, `win-key`, `default-apps`, `network-settings`, `wallpaper-settings`,
@@ -839,3 +840,34 @@ pictures, at different paths in the two homes); the Wi-Fi switch ran `nmcli radi
 then `on`; the unplugged Ethernet switch did nothing; choosing a PDF viewer, a terminal and the
 web browser wrote the same `mimeapps.list`, `helpers.rc` and helper `.desktop` files and the
 same Flatpak calls in the same order. Not checked by hand on the real desktop.
+
+### Step 10: app-uninstall
+
+Seven runs each on a test display (median): time until the dialog is on screen, memory a
+second later, and `--check`, which prints the plan without a window:
+
+| | Dialog, own launcher | Dialog, apt package | `--check`, own launcher | `--check`, apt package | RSS |
+| --- | --- | --- | --- | --- | --- |
+| Python `app-uninstall` | 685 ms | 3747 ms | 511 ms | 3561 ms | 61 MB |
+| Rust `app-uninstall` | 464 ms | 3563 ms | 308 ms | 3373 ms | 37 MB |
+
+For a package, about 3 s of that is `apt-get -s remove` working out what would go with it, the
+same in both.
+
+Checked against the Python one: `--check` for every launcher on the computer, by file and by
+name (427 cases, read-only: `dpkg-query` and `apt-get -s` only) gave the same output and exit
+status. A made-up home gave the same in 49 more cases: AppImages and programs in
+`~/Applications` (moved to the Trash with the launcher), `env VAR=…` in front, launchers of your
+own that change a system one, Flatpak (`--user` and `--system`), Snap (instance name, or app
+name only under `/snapd/`), a hand-made launcher for a packaged program, desktop parts refused,
+an unknown install, a name matched by GenericName, a hidden twin, quotes and Unicode in names,
+bad quoting in Exec, wrong arguments (usage and exit status 2, `--check` anywhere), an app not
+found, and `dpkg-query` missing. A launcher GIO cannot load stops both with exit status 1 (the
+Python one with a traceback, this one with a one-line message). The dialogs, side by side on
+two test displays with a fake `pkexec`, gave pixel-identical screens and the same window class,
+type and state: asking (light and dark), a refused app, Cancel focused, "apt is busy", another
+apt error, a command that cannot be started; and the same results for Return, keypad Enter,
+Escape (ignored while it runs), Shift+Tab then Space, the window manager's close, a cancelled
+password window (closes quietly), success (`notify-send`, files in the Trash). One change: if
+the program's error output is not UTF-8, the Python one stopped with the spinner gone and the
+window stuck; this one shows the error.

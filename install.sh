@@ -152,7 +152,7 @@ RUST_HELPERS=(cc-tray volume-hud blueman-tray-blocker mac-island mac-notify cont
               desktop-widgets touch-gestures topbar-push
               topbar-buttons-filter fullscreen-edges teams-fix touch-to-laptop auto-rotate
               power-key-watch dock-preview-center alt-f4 immersive-toggle mac-power
-              dock-recents system-settings)
+              dock-recents system-settings app-uninstall)
 
 build_rust() {
   [ -f "$SRC/rust/Cargo.toml" ] || return 1
