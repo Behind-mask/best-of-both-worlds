@@ -23,8 +23,6 @@ CONF_DIR = os.path.join(GLib.get_user_config_dir(), 'desktop-widgets')
 CACHE_DIR = os.path.join(GLib.get_user_cache_dir(), 'desktop-widgets')
 CONF = os.path.join(CONF_DIR, 'config.json')
 EVENTS = os.path.join(CONF_DIR, 'events.json')
-# Timed events of the next two days, for the top-bar island (mac-island, a separate program)
-UPCOMING = os.path.join(CACHE_DIR, 'upcoming.json')
 MARGIN = 18          # room round the card for its shadow
 RADIUS = 22
 TOP_BAR = 30
@@ -1276,44 +1274,6 @@ def make_event(src, s, e, ad, cal):
                  location=loc, desc=desc, link=link, color=cal.get('color', BLUE), cal=cal.get('name', ''))
 
 
-def write_upcoming(events):
-    """The timed events from an hour ago to two days ahead, for the top-bar island: a list of
-    {title, start, end (Unix time), link, color}, sorted by start."""
-    now = time.time()
-    out = [dict(title=e.title, start=e.start.timestamp(), end=e.end.timestamp(), link=e.link or '',
-                color=e.color or BLUE)
-           for e in events if not e.all_day and e.end.timestamp() > now - 3600 and
-           e.start.timestamp() < now + 2 * 86400]
-    try:
-        os.makedirs(CACHE_DIR, exist_ok=True)
-        save_json(UPCOMING, sorted(out, key=lambda e: e['start']))
-    except OSError as e:
-        log(f'could not write the upcoming events: {e}')
-
-
-def write_upcoming_once():
-    """desktop-widgets --upcoming: what the island runs when the Calendar widget is not
-    running: read the calendars (the saved copies, then fresh ones), write the upcoming
-    events, and quit."""
-    class Shim:
-        conf = load_json(CONF, {})
-    loop = GLib.MainLoop()
-    cals = Calendars(Shim(), lambda: None)
-    cals.rebuild()
-    left = [len(cals.feeds())]
-
-    def changed():
-        left[0] -= 1
-        if left[0] <= 0:
-            loop.quit()
-    cals.changed = changed
-    if left[0]:
-        cals.refresh()
-        GLib.timeout_add_seconds(60, loop.quit)
-        loop.run()
-    return 0
-
-
 class Calendars:
     """Subscribed iCal links (fetched every 15 minutes, kept on disk for offline use) and the
     events added in the widget itself."""
@@ -1329,10 +1289,8 @@ class Calendars:
             if os.path.exists(p):
                 with open(p, encoding='utf-8', errors='replace') as f:
                     self.texts[c['url']] = f.read()
-        # every 15 minutes: fetch the calendars again; also tells the island (through the
-        # date of the upcoming file) that the calendar is still kept up to date here
-        GLib.timeout_add_seconds(FEED_REFRESH_S,
-                                 lambda: write_upcoming(self.events) or self.refresh() or True)
+        # every 15 minutes: fetch the calendars again
+        GLib.timeout_add_seconds(FEED_REFRESH_S, lambda: self.refresh() or True)
 
     def feeds(self):
         return self.app.conf.setdefault('calendars', [])
@@ -1419,7 +1377,6 @@ class Calendars:
             except (KeyError, ValueError):
                 pass
         self.events = sorted(evs, key=Event.sort_key)
-        write_upcoming(self.events)
         self.changed()
 
     def on_day(self, day):
@@ -2160,6 +2117,4 @@ class Chooser(Gtk.Window):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--upcoming']:
-        sys.exit(write_upcoming_once())
     sys.exit(App().run(sys.argv))

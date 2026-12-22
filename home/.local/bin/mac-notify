@@ -28,9 +28,6 @@ GAP = 10             # gap between cards
 MAX_CARDS = 4
 DEFAULT_SECONDS = 6
 MAX_BROWSER_SECONDS = 7
-# Set by cc-tray when the top-bar island (mac-island) runs: charger, Bluetooth and Wi-Fi
-# messages and the brightness popup show in the island instead of as banners.
-ISLAND = None
 TEAMS_HOSTS = ('teams.cloud.microsoft', 'teams.microsoft.com', 'teams.live.com')
 TEAMS_ICON = os.path.expanduser(
     '~/.local/share/icons/hicolor/512x512/apps/brave-ompifgpmddkgmclendfeacglnodjjndh-Default.png')
@@ -398,44 +395,28 @@ class Banner:
         return False
 
 
-class IslandLink:
-    """Hands a level or a message to the top-bar island (mac-island) over D-Bus: org.gtk.Actions
-    on /local/bobw/Island. level() and announce() say False when no island runs (show it
-    yourself then). mac-island may be a Rust program, so it is not loaded as a module."""
-    APP_ID = 'local.bobw.Island'
-    PATH = '/local/bobw/Island'
+class Pill:
+    """The pill at the top of the screen is its own app now: creative-island
+    (https://github.com/Behind-mask/creative-island). It listens on 127.0.0.1:48651: one line of
+    tab-separated fields in, the reply line "creative-island 1". level() and announce() say
+    False when it does not answer (show it yourself then)."""
 
-    def __init__(self):
-        self.up = False
-        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-        Gio.bus_watch_name_on_connection(self.bus, self.APP_ID, Gio.BusNameWatcherFlags.NONE,
-                                         lambda *a: setattr(self, 'up', True),
-                                         lambda *a: setattr(self, 'up', False))
-
-    def call(self, action, param):
-        if not self.up:
+    @staticmethod
+    def send(*fields):
+        import socket
+        line = '\t'.join(str(f).replace('\t', ' ').replace('\n', ' ') for f in fields) + '\n'
+        try:
+            with socket.create_connection(('127.0.0.1', 48651), timeout=0.5) as s:
+                s.sendall(line.encode())
+                return s.makefile().readline().strip() == 'creative-island 1'
+        except OSError:
             return False
-        self.bus.call(self.APP_ID, self.PATH, 'org.gtk.Actions', 'Activate',
-                      GLib.Variant('(sava{sv})', (action, [param], {})), None,
-                      Gio.DBusCallFlags.NONE, 1000, None, None)
-        return True
 
     def level(self, kind, value, icon_name=None):
-        return self.call('level', GLib.Variant('(sds)', (kind, float(value), icon_name or '')))
+        return self.send('level', kind, max(0.0, min(100.0, float(value))))
 
     def announce(self, icon_name, colour, title, body):
-        return self.call('announce', GLib.Variant('(ssss)', (icon_name, colour, title, body)))
-
-
-def island_link():
-    """The top-bar island (mac-island) in another process, or None when it is not installed."""
-    if not os.path.exists(os.path.expanduser('~/.local/bin/mac-island')):
-        return None
-    try:
-        return IslandLink()
-    except Exception as e:
-        print('no island link:', repr(e), file=sys.stderr)
-        return None
+        return self.send('announce', title, body, icon_name, colour)
 
 
 class Manager:
@@ -446,7 +427,7 @@ class Manager:
         self.tags = {}
         self.tick = None
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-        self.link = island_link()
+        self.link = Pill()
         self.css = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_screen(
             Gdk.Screen.get_default(), self.css, Gtk.STYLE_PROVIDER_PRIORITY_USER + 10)
@@ -639,14 +620,11 @@ class Manager:
             play('phone-incoming-call' if call else 'message-new-instant')
         value = hints.get('value')
         tag = hints.get('x-canonical-private-synchronous')
-        island = ISLAND or self.link
-        if value is not None and island is not None and not acts:
-            # a level popup (brightness keys from the power manager, ...): one bar in the island
+        if value is not None and not acts:
+            # a level popup (brightness keys from the power manager, ...): one bar in the pill
             what = (app_icon + ' ' + app + ' ' + summary).lower()
-            kind = 'brightness' if 'bright' in what else 'volume' if ('volume' in what or 'audio' in what) else 'level'
-            name = app_icon if app_icon.endswith('-symbolic') else \
-                {'brightness': 'display-brightness-symbolic'}.get(kind) or (app_icon + '-symbolic' if app_icon else None)
-            if island.level(kind, value, name if kind != 'volume' else None):
+            kind = 'brightness' if 'bright' in what else 'volume' if ('volume' in what or 'audio' in what) else None
+            if kind and self.link.level(kind, value):
                 return replaces or self.new_id()
         spec = dict(title=summary or app, body=markup(body), source=source, icon=icon, thumb=image,
                     round=round_thumb, actions=acts, critical=critical, seconds=seconds, value=value,
@@ -654,10 +632,8 @@ class Manager:
         return self.show(spec, replaces, ('sync', tag) if tag else None)
 
     def event(self, tag, icon, colour, title, body, critical=False):
-        island = ISLAND or self.link
-        if island is not None and not critical and (tag in ('power', 'wifi') or
-                                                    (isinstance(tag, tuple) and tag[0] == 'bt')):
-            if not self.do_not_disturb() and island.announce(icon, colour, title, body):
+        if not critical and (tag in ('power', 'wifi') or (isinstance(tag, tuple) and tag[0] == 'bt')):
+            if not self.do_not_disturb() and self.link.announce(icon, colour, title, body):
                 return
         spec = dict(title=title, body=GLib.markup_escape_text(body), icon=lambda: tile(icon, colour),
                     actions={}, buttons=[], critical=critical,

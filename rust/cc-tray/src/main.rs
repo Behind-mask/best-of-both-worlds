@@ -9,13 +9,13 @@
 //!   - the Blueman tray blocker (holds org.blueman.Tray)
 //!   - the AT_SPI_BUS guard
 //!   - the notification banners (mac-notify), while they are switched on
-//!   - the top-bar island (mac-island), which then also shows the volume and brightness levels
-//!     and the charger, Bluetooth and Wi-Fi messages
 //!   - touchpad gestures, Task View, the app switcher and Win+arrow snapping (mac-gestures),
 //!     while they are switched on
 //!   - the desktop widgets (desktop-widgets), while they are switched on
 //!
-//! Everything is in Rust now: no Python runs. See rust/PLAN.md.
+//! Everything is in Rust now: no Python runs. See rust/PLAN.md. The pill at the top of the
+//! screen is its own app, creative-island; the volume popup and the banners hand it their
+//! levels and messages when it runs (bobw::pill).
 
 use std::cell::{Cell, RefCell};
 use std::process::Command;
@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bobw::status_icon::StatusIcon;
-use bobw::{a11y_guard, autostart, blueman_blocker, control_center, gestures, island, notify, paths, theme, volume_hud, warn, widgets};
+use bobw::{a11y_guard, autostart, blueman_blocker, control_center, gestures, notify, paths, theme, volume_hud, warn, widgets};
 use glib::{Variant, VariantTy};
 use gtk::prelude::*;
 
@@ -342,25 +342,11 @@ fn main() {
     if autostart::enabled("mac-gestures") {
         gestures::host(); // false: a separate mac-gestures has them
     }
-    // a few seconds in, as the widgets and the island always started: the desktop is up by then
-    let hosted: Rc<RefCell<Option<island::Hosted>>> = Rc::default();
+    // a few seconds in, as the widgets always started: the desktop is up by then
     let desk: Rc<RefCell<Option<Rc<widgets::App>>>> = Rc::default();
-    let h = hosted.clone();
     let d = desk.clone();
-    let popup = hud.as_ref().map(|h| h.popup.clone());
-    let notes = banners.clone();
     glib::timeout_add_seconds_local_once(3, move || {
         *d.borrow_mut() = widgets::host(); // None: switched off, or a separate desktop-widgets has them
-        let island = island::host();
-        if let Some(island) = &island {
-            if let Some(popup) = &popup {
-                popup.set_island(island.island.clone());
-            }
-            if let Some(notes) = &notes {
-                notes.set_island(island.island.clone());
-            }
-        }
-        *h.borrow_mut() = island;
     });
     gtk::main();
     drop(hud); // held (with its D-Bus name) for the life of the program

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use glib::{ToVariant, Variant, VariantTy};
 
-use crate::island::lookup_value as lookup;
+use crate::variant::lookup;
 
 /// Run `work` on a worker thread, then `done` with its result on the main loop.
 pub fn bg<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + 'static) {

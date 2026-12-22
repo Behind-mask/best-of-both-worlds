@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["bobw", "cc-tray", "volume-hud", "blueman-tray-blocker", "mac-island", "mac-notify", "control-center", "mac-gestures", "desktop-widgets", "touch-gestures", "topbar-push", "topbar-buttons-filter", "fullscreen-edges", "teams-fix", "touch-to-laptop", "auto-rotate", "power-key-watch", "dock-preview-center", "alt-f4", "immersive-toggle", "mac-power", "dock-recents", "system-settings", "app-uninstall", "touch-text-boxes", "bobw-greeter"]
+members = ["bobw", "cc-tray", "volume-hud", "blueman-tray-blocker", "mac-notify", "control-center", "mac-gestures", "desktop-widgets", "touch-gestures", "topbar-push", "topbar-buttons-filter", "fullscreen-edges", "teams-fix", "touch-to-laptop", "auto-rotate", "power-key-watch", "dock-preview-center", "alt-f4", "immersive-toggle", "mac-power", "dock-recents", "system-settings", "app-uninstall", "touch-text-boxes", "bobw-greeter"]
 
 [workspace.package]
 version = "0.1.0"

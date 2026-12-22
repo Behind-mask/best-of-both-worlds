@@ -575,13 +575,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mac-island"
-version = "0.1.0"
-dependencies = [
- "bobw",
-]
-
-[[package]]
 name = "mac-notify"
 version = "0.1.0"
 dependencies = [

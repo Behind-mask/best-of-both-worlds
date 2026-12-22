@@ -148,7 +148,7 @@ build_gtk_addons() {  # small add-ons: clipboard card look, menu Uninstall optio
 }
 
 # The helpers that are already in Rust (see rust/PLAN.md), built into $WORK/rust-bin.
-RUST_HELPERS=(cc-tray volume-hud blueman-tray-blocker mac-island mac-notify control-center mac-gestures
+RUST_HELPERS=(cc-tray volume-hud blueman-tray-blocker mac-notify control-center mac-gestures
               desktop-widgets touch-gestures topbar-push
               topbar-buttons-filter fullscreen-edges teams-fix touch-to-laptop auto-rotate
               power-key-watch dock-preview-center alt-f4 immersive-toggle mac-power
@@ -189,6 +189,34 @@ install_rust() {
     [ -f "$HOME/.local/bin/$h" ] && mv "$HOME/.local/bin/$h" "$STATE/python/$h"
     cp "$WORK/rust-bin/$h" "$HOME/.local/bin/$h.new" && mv -f "$HOME/.local/bin/$h.new" "$HOME/.local/bin/$h"
   done
+}
+
+# The pill at the top of the screen (music, timers, volume, meetings) is its own app now,
+# creative-island: https://github.com/Behind-mask/creative-island. It is not part of the undo:
+# it stays when Best of Both Worlds is uninstalled (it has its own "Start at login" switch).
+PILL_REPO=Behind-mask/creative-island
+install_pill() {
+  # the pill that used to be part of Best of Both Worlds
+  pkill -u "$(id -u)" -f '/\.local/bin/mac-island' 2>/dev/null
+  rm -f "$HOME/.local/bin/mac-island" "$HOME/.local/bin/mac-island-undo" \
+        "$HOME/.config/autostart/mac-island.desktop"
+  [ -n "$SKIP_SYSTEM" ] && return 0
+  [ -x "$HOME/.local/bin/creative-island" ] && return 0
+  [ "$(uname -m)" = x86_64 ] || { warn "creative-island has no download for this computer yet"; return 0; }
+  ask "Also install creative-island, the pill at the top of the screen for music, timers, volume and meetings?" ||
+    return 0
+  say "Installing creative-island"
+  local url
+  url=$(curl -fsSL "https://api.github.com/repos/$PILL_REPO/releases/latest" |
+        grep -o '"browser_download_url": *"[^"]*linux-x86_64\.tar\.gz"' | grep -o 'https://[^"]*') &&
+    mkdir -p "$WORK/pill" && curl -fsSL "$url" | tar -xz -C "$WORK/pill" --strip-components=1 &&
+    install -D -m 755 "$WORK/pill/creative-island" "$HOME/.local/bin/creative-island" || {
+      warn "could not download creative-island; get it later from https://github.com/$PILL_REPO"; return 0; }
+  mkdir -p "$HOME/.config/autostart"
+  printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=creative-island' \
+    'Comment=A pill at the top of the screen for music, timers and meetings' \
+    "Exec=\"$HOME/.local/bin/creative-island\"" 'X-GNOME-Autostart-enabled=true' \
+    >"$HOME/.config/autostart/creative-island.desktop"
 }
 
 # Remember what was there before, once, so uninstall can put it back.
@@ -426,6 +454,7 @@ main() {
   [ -n "$RUST" ] && build_rust
   install_files
   install_rust
+  install_pill
   write_helpers
   if [ -z "$SKIP_SYSTEM" ]; then
     say "Allowing gestures to read the touchpad"

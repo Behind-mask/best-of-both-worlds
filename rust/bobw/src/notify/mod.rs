@@ -1,8 +1,8 @@
 //! macOS-style notification banners for Xfce.
 //!
 //! Replaces xfce4-notifyd as org.freedesktop.Notifications and also announces Bluetooth,
-//! charger, battery and Wi-Fi events. When the top-bar island runs, the charger, Bluetooth and
-//! Wi-Fi messages and level popups (brightness keys) show there instead of as banners.
+//! charger, battery and Wi-Fi events. When the creative-island pill runs, the charger, Bluetooth
+//! and Wi-Fi messages and level popups (brightness keys) show there instead of as banners.
 //! Hosted by cc-tray when it can take the name; otherwise it runs on its own as the user's
 //! xfce4-notifyd.service (systemd override). Undo: ~/.local/bin/mac-notify-undo
 
@@ -19,7 +19,7 @@ use glib::{ControlFlow, Propagation, SourceId, ToVariant, Variant, VariantTy};
 use gtk::cairo;
 use gtk::prelude::*;
 
-use crate::{island, paths};
+use crate::{paths, pill};
 use pictures::{app_pixbuf, hint_pixbuf, label, load_pixbuf, markup, picture, play, split_origin, tile};
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
@@ -405,8 +405,6 @@ pub struct Manager {
     tags: RefCell<HashMap<String, u32>>,
     tick: RefCell<Option<SourceId>>,
     bus: gio::DBusConnection,
-    link: Option<island::Link>,
-    island: RefCell<Option<Rc<island::Island>>>, // the island in this same process (cc-tray)
     css: gtk::CssProvider,
     events: RefCell<Option<Rc<events::Events>>>,
     me: Weak<Manager>,
@@ -452,8 +450,6 @@ impl Manager {
             tags: RefCell::default(),
             tick: RefCell::new(None),
             bus,
-            link: island_link(),
-            island: RefCell::new(None),
             css,
             events: RefCell::new(None),
             me: me.clone(),
@@ -471,30 +467,11 @@ impl Manager {
         Some(m)
     }
 
-    /// The island runs in this process: messages and levels go there directly.
-    pub fn set_island(&self, island: Rc<island::Island>) {
-        *self.island.borrow_mut() = Some(island);
-    }
-
     fn restyle(&self) {
         let dark = gtk::Settings::default()
             .and_then(|s| s.gtk_theme_name())
             .is_some_and(|n| n.to_lowercase().contains("dark"));
         let _ = self.css.load_from_data(css(dark).as_bytes());
-    }
-
-    fn island_level(&self, kind: &str, value: f64, icon: Option<&str>) -> Option<bool> {
-        if let Some(i) = self.island.borrow().as_ref() {
-            return Some(i.level(kind, value, icon));
-        }
-        self.link.as_ref().map(|l| l.level(kind, value, icon))
-    }
-
-    fn island_announce(&self, icon: &str, colour: &str, title: &str, body: &str) -> Option<bool> {
-        if let Some(i) = self.island.borrow().as_ref() {
-            return Some(i.announce(icon, colour, title, body));
-        }
-        self.link.as_ref().map(|l| l.announce(icon, colour, title, body))
     }
 
     fn do_not_disturb(&self) -> bool {
@@ -713,7 +690,7 @@ impl Manager {
     #[allow(clippy::too_many_arguments)]
     fn from_app(&self, app: &str, replaces: u32, app_icon: &str, summary: &str, body: &str,
                 actions: &[String], hints: &Variant, expire: i32) -> u32 {
-        let hint = |k: &str| crate::island::lookup_value(hints, k);
+        let hint = |k: &str| crate::variant::lookup(hints, k);
         let hint_str = |k: &str| hint(k).and_then(|v| v.str().map(String::from)).unwrap_or_default();
         // actions come in pairs: key, label (a later pair with the same key wins)
         let mut acts: Vec<(String, String)> = Vec::new();
@@ -793,26 +770,16 @@ impl Manager {
         let value = hint("value").and_then(|v| number(&v));
         let tag = hint("x-canonical-private-synchronous").and_then(|v| v.str().map(String::from)).filter(|s| !s.is_empty());
         if let Some(v) = value.filter(|_| acts.is_empty()) {
-            // a level popup (brightness keys from the power manager, ...): one bar in the island
+            // a level popup (brightness keys from the power manager, ...): one bar in the pill
             let what = format!("{app_icon} {app} {summary}").to_lowercase();
             let kind = if what.contains("bright") {
-                "brightness"
+                Some("brightness")
             } else if what.contains("volume") || what.contains("audio") {
-                "volume"
+                Some("volume")
             } else {
-                "level"
+                None // another kind of level: the pill has no icon for it, a banner shows it
             };
-            let name = if app_icon.ends_with("-symbolic") {
-                Some(app_icon.to_string())
-            } else if kind == "brightness" {
-                Some("display-brightness-symbolic".to_string())
-            } else if !app_icon.is_empty() {
-                Some(format!("{app_icon}-symbolic"))
-            } else {
-                None
-            };
-            let name = if kind != "volume" { name } else { None };
-            if self.island_level(kind, v, name.as_deref()) == Some(true) {
+            if kind.is_some_and(|k| pill::level(k, v)) {
                 return if replaces != 0 { replaces } else { self.new_id() };
             }
         }
@@ -839,9 +806,8 @@ impl Manager {
     /// "lowbattery", "low:PATH").
     pub(crate) fn event(&self, tag: &str, icon: &str, colour: &str, title: &str, body: &str, critical: bool) {
         if !critical && (tag == "power" || tag == "wifi" || tag.starts_with("bt:"))
-            && (self.island.borrow().is_some() || self.link.is_some())
             && !self.do_not_disturb()
-            && self.island_announce(icon, colour, title, body) == Some(true)
+            && pill::announce(icon, colour, title, body)
         {
             return;
         }
@@ -893,11 +859,6 @@ impl Manager {
             _ => inv.return_dbus_error("local.MacNotify.Error", &format!("unknown method {name}")),
         }
     }
-}
-
-/// The top-bar island in another process, or None when it is not installed.
-fn island_link() -> Option<island::Link> {
-    island::Link::new()
 }
 
 // ---------------------------------------------------------------- the service

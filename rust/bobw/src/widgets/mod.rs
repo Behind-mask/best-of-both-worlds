@@ -14,7 +14,6 @@
 //!   desktop-widgets --quiet       the same on a first run
 //!   desktop-widgets --scan        the storage scan
 //!   desktop-widgets --quit        take the widgets away
-//!   desktop-widgets --upcoming    write the island's upcoming meetings once and quit
 //!
 //! Settings: ~/.config/desktop-widgets/config.json (shown widgets, their spots, calendars),
 //! events added here: events.json. Cache (calendars, frosted wallpaper, log):
@@ -102,10 +101,6 @@ pub(crate) fn conf_path() -> PathBuf {
 }
 pub(crate) fn events_path() -> PathBuf {
     conf_dir().join("events.json")
-}
-/// Timed events of the next two days, for the top-bar island
-pub(crate) fn upcoming_path() -> PathBuf {
-    cache_dir().join("upcoming.json")
 }
 
 pub(crate) fn save_json(path: &std::path::Path, v: &Value) -> std::io::Result<()> {
@@ -541,9 +536,6 @@ pub fn host() -> Option<Rc<App>> {
 pub fn run_standalone() -> i32 {
     glib::set_prgname(Some("desktop-widgets"));
     let args: Vec<String> = std::env::args().collect();
-    if args[1..] == ["--upcoming"] {
-        return calendar::write_upcoming_once();
-    }
     let gapp = gtk::Application::new(Some(APP_ID), gio::ApplicationFlags::HANDLES_COMMAND_LINE);
     let _me = App::new(gapp.clone().upcast(), false);
     gapp.run_with_args(&args).into()

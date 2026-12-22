@@ -962,3 +962,14 @@ property 1–4 ms. Changes:
 Checked against pretend NetworkManager, BlueZ and `pactl` on a private bus: every tile shows
 its new state within 0.15 s of the tap, and a refused D-Bus switch falls back to the commands.
 Dark Mode keeps `theme-toggle`'s panel restart: without it the panel does not fully repaint.
+
+## The island moved out (creative-island)
+
+The top-bar island is its own app now, [creative-island](https://github.com/Behind-mask/creative-island)
+(Rust, winit + tiny-skia, also for Windows and macOS). Removed here: `rust/bobw/src/island/`,
+`rust/mac-island`, the Python `mac-island` / `mac-island-undo` and its autostart entry, cc-tray's
+hosting of it, and desktop-widgets' `upcoming.json` / `--upcoming` (only the island read them).
+`bobw::pill` (and a `Pill` class in the Python volume-hud and mac-notify) hands levels and the
+charger / Bluetooth / Wi-Fi messages to creative-island over 127.0.0.1:48651; when it does not
+answer they show their own popup or banner as before. `lookup_value` moved to `bobw::variant`.
+`install.sh` removes the old island and offers to download creative-island's latest release.

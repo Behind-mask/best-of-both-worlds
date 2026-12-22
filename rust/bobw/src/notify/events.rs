@@ -9,7 +9,7 @@ use std::time::Duration;
 use glib::{SourceId, ToVariant, Variant};
 
 use super::{Manager, BLUE, GREEN, ORANGE, RED};
-use crate::island::lookup_value as lookup;
+use crate::variant::lookup;
 
 const UPOWER: &str = "org.freedesktop.UPower";
 const UPOWER_PATH: &str = "/org/freedesktop/UPower";

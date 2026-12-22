@@ -1,6 +1,6 @@
 //! The Calendar widget: today, your next meetings (with a Join button) and the month, from
 //! the iCal links you subscribe to and the events you add here. Reminds you 10 minutes
-//! before a meeting and when it starts. Also writes the island's upcoming.json.
+//! before a meeting and when it starts.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use super::card::{Card, MenuItems};
 use super::ics::{self, Event, T};
 use super::when;
-use super::{add_class, app, bg, cache_dir, conf_path, events_path, label, log, margins, open_uri, redact, rgba,
-            rounded, save_json, truthy, upcoming_path, BLUE, CAL_COLORS, FEED_REFRESH_S, RED};
+use super::{add_class, app, bg, cache_dir, events_path, label, log, margins, open_uri, redact, rgba,
+            rounded, save_json, truthy, BLUE, CAL_COLORS, FEED_REFRESH_S, RED};
 
 const REMIND_BEFORE: i64 = 10 * 60;
 const REMIND_LATE: i64 = 5 * 60; // still say "starting now" this long after (e.g. after sleep)
@@ -25,52 +25,6 @@ const NOTIFY: (&str, &str, &str) =
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
-/// The timed events from an hour ago to two days ahead, for the top-bar island: a list of
-/// {title, start, end (Unix time), link, color}, sorted by start.
-fn write_upcoming(events: &[Event]) {
-    let now = when::now();
-    let mut out: Vec<(i64, Value)> = events
-        .iter()
-        .filter(|e| !e.all_day() && e.end_ts() as f64 > now - 3600.0 && (e.start_ts() as f64) < now + 2.0 * 86400.0)
-        .map(|e| {
-            (e.start_ts(), json!({"title": e.title, "start": e.start_ts() as f64, "end": e.end_ts() as f64,
-                                  "link": e.link, "color": if e.color.is_empty() { BLUE } else { &e.color }}))
-        })
-        .collect();
-    out.sort_by_key(|(s, _)| *s);
-    let list = Value::Array(out.into_iter().map(|(_, v)| v).collect());
-    if let Err(e) = save_json(&upcoming_path(), &list) {
-        log(&format!("could not write the upcoming events: {e}"));
-    }
-}
-
-/// desktop-widgets --upcoming: what the island runs when the Calendar widget is not running:
-/// read the calendars (the saved copies, then fresh ones), write the upcoming events, and quit.
-pub fn write_upcoming_once() -> i32 {
-    let conf = Rc::new(RefCell::new(crate::pyjson::load(&conf_path(), json!({}))));
-    if !conf.borrow().is_object() {
-        *conf.borrow_mut() = json!({});
-    }
-    let main = glib::MainLoop::new(None, false);
-    let cals = Calendars::new(conf, Box::new(|| {}));
-    cals.rebuild();
-    let left = Rc::new(Cell::new(cals.feeds().len()));
-    let (m, l) = (main.clone(), left.clone());
-    *cals.changed.borrow_mut() = Box::new(move || {
-        l.set(l.get().saturating_sub(1));
-        if l.get() == 0 {
-            m.quit();
-        }
-    });
-    if left.get() > 0 {
-        cals.refresh(None);
-        let m = main.clone();
-        glib::timeout_add_seconds_local_once(60, move || m.quit());
-        main.run();
-    }
-    0
 }
 
 // ---------------------------------------------------------------- the calendars
@@ -165,12 +119,10 @@ impl Calendars {
                 me.texts.borrow_mut().insert(c.url.clone(), String::from_utf8_lossy(&t).into_owned());
             }
         }
-        // every 15 minutes: fetch the calendars again; also tells the island (through the
-        // date of the upcoming file) that the calendar is still kept up to date here
+        // every 15 minutes: fetch the calendars again
         let w = Rc::downgrade(&me);
         let id = glib::timeout_add_seconds_local(FEED_REFRESH_S, move || match w.upgrade() {
             Some(me) => {
-                write_upcoming(&me.events.borrow());
                 me.refresh(None);
                 glib::ControlFlow::Continue
             }
@@ -281,7 +233,6 @@ impl Calendars {
             }
         }
         evs.sort_by_key(|e| e.start_ts());
-        write_upcoming(&evs);
         *self.events.borrow_mut() = evs;
         (self.changed.borrow())();
     }

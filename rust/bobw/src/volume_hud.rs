@@ -1,6 +1,6 @@
 //! macOS-style volume popup: a dark, rounded, see-through box with a speaker icon and
 //! a segmented bar, shown in the lower middle of the screen for about 1.6 s.
-//! When the top-bar island (mac-island) runs, the level shows there instead.
+//! When the creative-island pill runs, the level shows there instead.
 //!
 //! The volume keys run `volume-key`, a tiny shell script that writes "up"/"down"/"mute" into
 //! $XDG_RUNTIME_DIR/volume-hud.fifo. `volume-hud up|down|mute` started by hand is handed to
@@ -13,7 +13,7 @@ use std::rc::Rc;
 use gio::prelude::*;
 use gtk::prelude::*;
 
-use crate::{fifo, island, paths};
+use crate::{fifo, paths, pill};
 
 pub const APP_ID: &str = "local.bobw.VolumeHUD";
 const SEGMENTS: usize = 16;
@@ -63,8 +63,6 @@ struct Built {
 struct State {
     built: Option<Built>,
     timer: Option<glib::SourceId>,
-    link: Option<island::Link>,
-    island: Option<Rc<island::Island>>, // the island in this same process (cc-tray)
 }
 
 /// The popup and its key pipe.
@@ -73,7 +71,6 @@ pub struct Popup(Rc<RefCell<State>>);
 
 impl Popup {
     pub fn setup(&self) {
-        self.0.borrow_mut().link = island::Link::new();
         let prov = gtk::CssProvider::new();
         let _ = prov.load_from_data(CSS.as_bytes());
         if let Some(screen) = gdk::Screen::default() {
@@ -93,10 +90,6 @@ impl Popup {
         }
     }
 
-    /// The island runs in this process: the level shows there (instead of over D-Bus).
-    pub fn set_island(&self, island: Rc<island::Island>) {
-        self.0.borrow_mut().island = Some(island);
-    }
 
     pub fn do_action(&self, action: &str) {
         self.build(); // builds the popup, hidden
@@ -157,12 +150,7 @@ impl Popup {
         {
             let st = self.0.borrow();
             let value = if muted { 0.0 } else { vol as f64 };
-            let shown = match (&st.island, &st.link) {
-                (Some(island), _) => island.level("volume", value, None),
-                (None, Some(link)) => link.level("volume", value, None),
-                (None, None) => false,
-            };
-            if shown {
+            if pill::level("volume", value) {
                 if let Some(b) = &st.built {
                     b.win.hide();
                 }

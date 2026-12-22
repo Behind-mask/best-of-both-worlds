@@ -7,7 +7,7 @@ use gio::prelude::*;
 use glib::{ToVariant, Variant};
 
 use super::system::run;
-use crate::island::lookup_value as lookup;
+use crate::variant::lookup;
 
 fn cache_dir() -> PathBuf {
     match std::env::var_os("XDG_CACHE_HOME") {
