@@ -201,7 +201,8 @@ Always-running processes first, biggest saving first:
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
     `app-uninstall`, `touch-text-boxes`. *(`alt-f4` and `immersive-toggle` done: `rust/alt-f4`,
-    `rust/immersive-toggle`, x11rb only. `mac-power` done: `rust/mac-power`, GTK 3 as before.)*
+    `rust/immersive-toggle`, x11rb only. `mac-power` done: `rust/mac-power`, GTK 3 as before. `dock-recents`
+    done: `rust/dock-recents`, GIO only for other apps, SQLite loaded when needed.)*
 
 Stays as shell: `volume-key`, `cc-open`, `clipboard-popup`, `clipman-start`, `menu-popup`,
 `mac-lock`, `win-key`, `default-apps`, `network-settings`, `wallpaper-settings`,
@@ -771,3 +772,35 @@ handed to a dialog already open (the message then comes from the open one, as be
 call replaces the open dialog; left alone, the restart question restarts after 60 seconds. The
 only difference: a screenshot 10 s into the countdown showed 50 in one and 49 in the other,
 because GLib's one-second timers fire on whole seconds; both ran the restart at the same time.
+
+### Step 10: dock-recents
+
+Twenty runs each on the real desktop's files (VS Code's history, `recently-used.xbel`, GTK
+bookmarks), average per run:
+
+| | VS Code | File manager | Other app (GIMP) | Peak RSS |
+| --- | --- | --- | --- | --- |
+| Python `dock-recents` | 64 ms | 68 ms | 213 ms | 15–33 MB |
+| Rust `dock-recents` | 6 ms | 7 ms | 12 ms | 5–7 MB |
+
+No XML or SQLite crate is available offline, so `rust/dock-recents` has a small XML reader that
+gives what ElementTree gives (namespaces expanded to `{uri}local`, entities, the same
+documents refused), loads the system's `libsqlite3.so.0` (what Python's sqlite3 uses) only for
+VS Code, and copies Python's `urlparse`, `unquote`, `shlex.join` and `str.split()`.
+
+Behaviour checked against the Python one with a made-up home (in /var/tmp, since folders under
+/tmp are left out on purpose) in 50 cases with the same output and exit status: VS Code folders,
+files, workspaces, SSH, WSL and dev-container remotes (names shortened, never the address),
+missing files, the limit of 10, the second database when the first has no history, blobs,
+values that stopped the Python one (NULL, a number, not JSON, not an object, an entry that is
+not an object, a uri that is a number, a bad bracketed address) with the lines printed before
+it kept; folders from recent files newest first, without the home folder, hidden folders and
+/tmp, then GTK bookmarks (`\r\n` and `\r` lines, escapes, other schemes left out); other apps'
+documents matched by program name (case, a path in front), icons by MIME type; broken
+`recently-used.xbel` files (not well-formed, unbound prefix, undefined entity, junk after the
+end, empty, duplicate attribute, control character, not UTF-8) stopping both, and a
+default namespace, comments, DOCTYPE, CDATA, character references and tabs in attributes read
+the same. A `.desktop` file GIO cannot use (missing, broken, its program not installed) stops
+both with exit status 1. Then all 214 `.desktop` files on the desktop, read-only against the
+real files: the same output from both (111 lines). Not covered: sorting two entries for the
+same file with the same date and MIME type (Python then compared the sets of programs).
