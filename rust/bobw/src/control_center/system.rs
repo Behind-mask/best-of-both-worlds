@@ -321,6 +321,125 @@ pub fn con_uuid(ssid: &str) -> String {
     String::new()
 }
 
+/// Sets a D-Bus property; false when the service refused or is not there.
+fn dbus_set(conn: &gio::DBusConnection, name: &str, path: &str, iface: &str, prop: &str, value: Variant) -> bool {
+    conn.call_sync(Some(name), path, "org.freedesktop.DBus.Properties", "Set",
+        Some(&(iface, prop, value).to_variant()), None,
+        gio::DBusCallFlags::ALLOW_INTERACTIVE_AUTHORIZATION, 10000, gio::Cancellable::NONE)
+        .is_ok()
+}
+
+/// Wi-Fi radio on or off, straight through NetworkManager (as nmcli does it, without
+/// starting nmcli); nmcli when that is refused.
+pub fn set_wifi(on: bool) {
+    if system_bus().is_some_and(|sys| dbus_set(&sys, NM, NM_PATH, NM, "WirelessEnabled", on.to_variant())) {
+        return;
+    }
+    run(&["nmcli", "radio", "wifi", if on { "on" } else { "off" }], 15);
+}
+
+/// A Bluetooth radio switched off with rfkill (soft block), as the airplane-mode key leaves it.
+fn bt_soft_blocked() -> bool {
+    let Ok(rd) = std::fs::read_dir("/sys/class/rfkill") else { return false };
+    rd.flatten().any(|e| {
+        let read = |f: &str| std::fs::read_to_string(e.path().join(f)).unwrap_or_default();
+        read("type").trim() == "bluetooth" && read("soft").trim() == "1"
+    })
+}
+
+/// Bluetooth on or off, straight through BlueZ; bluetoothctl when that is refused.
+pub fn set_bt(on: bool) {
+    if on && bt_soft_blocked() {
+        run(&["rfkill", "unblock", "bluetooth"], 15);
+    }
+    let adapter = bt_adapter_and_devices().ok().and_then(|(a, _, _)| a);
+    if let (Some(sys), Some(a)) = (system_bus(), adapter) {
+        if dbus_set(&sys, BLUEZ, &a, "org.bluez.Adapter1", "Powered", on.to_variant()) {
+            return;
+        }
+    }
+    run(&["bluetoothctl", "power", if on { "on" } else { "off" }], 10);
+}
+
+/// Focus (do not disturb) through Xfconf over D-Bus; xfconf-query when that fails.
+pub fn set_dnd(on: bool) {
+    let ok = bus(gio::BusType::Session).is_some_and(|s| {
+        s.call_sync(Some("org.xfce.Xfconf"), "/org/xfce/Xfconf", "org.xfce.Xfconf", "SetProperty",
+            Some(&("xfce4-notifyd", "/do-not-disturb", on.to_variant()).to_variant()), None,
+            gio::DBusCallFlags::NONE, 3000, gio::Cancellable::NONE)
+            .is_ok()
+    });
+    if !ok {
+        run(&["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb", "-n", "-t", "bool",
+              "-s", if on { "true" } else { "false" }], 15);
+    }
+}
+
+/// The volume the slider asked for last, and whether to unmute first. One worker thread at a
+/// time applies it, so a drag sets the volume in order and skips values it has fallen behind.
+static VOLUME_WANTED: std::sync::Mutex<(Option<(i32, bool)>, bool)> = std::sync::Mutex::new((None, false));
+
+pub fn set_volume(percent: i32, unmute: bool) {
+    let mut st = VOLUME_WANTED.lock().unwrap_or_else(|e| e.into_inner());
+    let unmute = unmute || st.0.is_some_and(|(_, u)| u);
+    st.0 = Some((percent, unmute));
+    if st.1 {
+        return; // the worker picks it up
+    }
+    st.1 = true;
+    drop(st);
+    std::thread::spawn(|| loop {
+        let next = {
+            let mut st = VOLUME_WANTED.lock().unwrap_or_else(|e| e.into_inner());
+            match st.0.take() {
+                Some(v) => v,
+                None => {
+                    st.1 = false;
+                    return;
+                }
+            }
+        };
+        if next.1 {
+            run(&["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"], 15);
+        }
+        run(&["pactl", "set-sink-volume", "@DEFAULT_SINK@", &format!("{}%", next.0)], 15);
+    });
+}
+
+/// `pactl subscribe`, calling `changed` on the main loop whenever a sound output changes
+/// (volume, mute, another default). None when pactl could not start. Kill the child to stop.
+pub fn watch_sound(changed: impl Fn() + 'static) -> Option<std::process::Child> {
+    let mut child = Command::new("pactl").arg("subscribe")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().ok()?;
+    let out = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if (line.contains(" on sink ") || line.contains(" on server ")) && tx.send(()).is_err() {
+                break;
+            }
+        }
+    });
+    // collect a burst of events into one refresh
+    glib::timeout_add_local(Duration::from_millis(100), move || {
+        let mut any = false;
+        loop {
+            match rx.try_recv() {
+                Ok(()) => any = true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return glib::ControlFlow::Break,
+            }
+        }
+        if any {
+            changed();
+        }
+        glib::ControlFlow::Continue
+    });
+    Some(child)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

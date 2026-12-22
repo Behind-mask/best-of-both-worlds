@@ -196,6 +196,9 @@ pub struct ControlCenter {
     backdrop: RefCell<Option<((PathBuf, i32), Pixbuf)>>,
     cover: RefCell<Option<((PathBuf, i32, i32), Pixbuf)>>,
     bright_pending: RefCell<Option<SourceId>>,
+    vol_scale: RefCell<Option<gtk::Scale>>,
+    vol_sync: Cell<bool>, // setting the slider from the system: not a change to apply
+    sound_watch: RefCell<Option<std::process::Child>>,
     // Wi-Fi list
     wifi_sw: gtk::Switch,
     wifi_body: gtk::Box,
@@ -295,6 +298,9 @@ impl ControlCenter {
             backdrop: RefCell::new(None),
             cover: RefCell::new(None),
             bright_pending: RefCell::new(None),
+            vol_scale: RefCell::new(None),
+            vol_sync: Cell::new(false),
+            sound_watch: RefCell::new(None),
             wifi_sw: gtk::Switch::new(),
             wifi_body: gtk::Box::new(gtk::Orientation::Vertical, 2),
             wifi_sync: Cell::new(false),
@@ -341,6 +347,10 @@ impl ControlCenter {
             if let Some(cc) = w.upgrade() {
                 cc.closed.set(true);
                 cc.bt_stop_discovery();
+                if let Some(mut c) = cc.sound_watch.borrow_mut().take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
             }
             gtk::StyleContext::remove_provider_for_screen(&screen, &prov);
         });
@@ -358,6 +368,13 @@ impl ControlCenter {
             s.set_interpolate_size(true);
         });
         cc.refresh_main(false);
+        // sound changes (keys, other apps) arrive as events instead of being polled
+        let w = cc.me.clone();
+        *cc.sound_watch.borrow_mut() = system::watch_sound(move || {
+            if let Some(cc) = w.upgrade() {
+                cc.refresh_sound();
+            }
+        });
         let w = cc.me.clone();
         glib::timeout_add_seconds_local(2, move || match w.upgrade() {
             Some(cc) => cc.tick(),
@@ -797,7 +814,8 @@ impl ControlCenter {
                 }
             });
         } else {
-            sc.set_value(system::volume().0 as f64);
+            // the level arrives from refresh_main (asking pactl here would hold up opening)
+            *self.vol_scale.borrow_mut() = Some(sc.clone());
             sc.connect_value_changed(move |sc| {
                 if let Some(cc) = w_.upgrade() {
                     cc.on_vol(sc);
@@ -834,7 +852,7 @@ impl ControlCenter {
         panel.add(hdr);
 
         *self.bl_dev.borrow_mut() = system::backlight().0;
-        self.muted.set(system::volume().1);
+        // mute state: filled in by refresh_main (asking pactl here would hold up opening)
         let canvas = &self.canvas;
         canvas.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON_RELEASE_MASK
             | gdk::EventMask::POINTER_MOTION_MASK);
@@ -1414,15 +1432,20 @@ impl ControlCenter {
 
     fn refresh_main(self: &Rc<Self>, light: bool) {
         let w = self.me.clone();
+        // with `pactl subscribe` running, sound changes come as events: no need to ask
+        let sound = !light || self.sound_watch.borrow().is_none();
         bg(move || {
             let bt = if light { None } else { Some(system::bt_state()) };
-            (system::wifi_state(), bt, system::dnd_state(), system::volume().1)
-        }, move |(wifi, bt, dnd, muted)| {
+            (system::wifi_state(), bt, system::dnd_state(), sound.then(system::volume))
+        }, move |(wifi, bt, dnd, vol)| {
             let Some(cc) = w.upgrade() else { return };
             if cc.closed.get() {
                 return; // the answer came back after the window shut
             }
-            cc.muted.set(muted);
+            if let Some((v, muted)) = vol {
+                cc.muted.set(muted);
+                cc.set_vol_slider(v);
+            }
             {
                 let mut last = cc.last.borrow_mut();
                 last.wifi = Some(wifi);
@@ -1507,9 +1530,31 @@ impl ControlCenter {
 
     // --- actions ---
     fn toggle_mute(self: &Rc<Self>) {
-        let muted = !system::volume().1;
-        run(&["pactl", "set-sink-mute", "@DEFAULT_SINK@", if muted { "1" } else { "0" }], 15);
+        let muted = !self.muted.get();
         self.show_sound(muted);
+        bg(move || run(&["pactl", "set-sink-mute", "@DEFAULT_SINK@", if muted { "1" } else { "0" }], 15), |_| {});
+    }
+
+    /// Volume and mute from pactl, after a sound change event.
+    fn refresh_sound(self: &Rc<Self>) {
+        let w = self.me.clone();
+        bg(system::volume, move |(v, muted)| {
+            if let Some(cc) = w.upgrade() {
+                if !cc.closed.get() {
+                    cc.show_sound(muted);
+                    cc.set_vol_slider(v);
+                }
+            }
+        });
+    }
+
+    fn set_vol_slider(&self, v: i32) {
+        let Some(sc) = self.vol_scale.borrow().clone() else { return };
+        if (sc.value() - v as f64).abs() >= 1.0 && !sc.has_grab() {
+            self.vol_sync.set(true);
+            sc.set_value(v as f64);
+            self.vol_sync.set(false);
+        }
     }
 
     fn after(self: &Rc<Self>, ms: u64, f: impl FnOnce(&Rc<Self>) + 'static) {
@@ -1522,12 +1567,28 @@ impl ControlCenter {
     }
 
     fn toggle_wifi(self: &Rc<Self>) {
-        let (on, _) = system::wifi_state();
+        let on = match self.last.borrow().wifi.clone() {
+            Some((on, _)) => on,
+            None => system::wifi_state().0,
+        };
+        self.set_wifi(!on);
+    }
+
+    /// Show the new state at once, switch in the background, then read the real state back.
+    fn set_wifi(self: &Rc<Self>, on: bool) {
+        self.last.borrow_mut().wifi = Some((on, String::new()));
+        self.apply_state();
         let w = self.me.clone();
-        bg(move || run(&["nmcli", "radio", "wifi", if on { "off" } else { "on" }], 15), move |_| {
-            if let Some(cc) = w.upgrade() {
-                cc.after(1200, |cc| {
-                    cc.refresh_main(false);
+        bg(move || system::set_wifi(on), move |_| {
+            let Some(cc) = w.upgrade() else { return };
+            cc.refresh_main(true);
+            if cc.view() == "wifi" {
+                cc.refresh_wifi(false);
+            }
+            if on {
+                // networks and the connection come a moment after the radio
+                cc.after(1500, |cc| {
+                    cc.refresh_main(true);
                     if cc.view() == "wifi" {
                         cc.refresh_wifi(false);
                     }
@@ -1537,21 +1598,30 @@ impl ControlCenter {
     }
 
     fn toggle_bt(self: &Rc<Self>) {
-        let (on, _) = system::bt_state();
+        let on = match self.last.borrow().bt.as_ref() {
+            Some((on, _)) => *on,
+            None => system::bt_state().0,
+        };
+        self.set_bt(!on);
+    }
+
+    fn set_bt(self: &Rc<Self>, on: bool) {
+        if !on {
+            self.bt_stop_discovery();
+        }
+        let devs = self.last.borrow().bt.as_ref().map(|b| b.1.clone()).unwrap_or_default();
+        self.last.borrow_mut().bt = Some((on, if on { devs } else { vec![] }));
+        self.apply_state();
         let w = self.me.clone();
-        bg(move || {
-            if !on {
-                run(&["rfkill", "unblock", "bluetooth"], 15);
+        bg(move || system::set_bt(on), move |_| {
+            let Some(cc) = w.upgrade() else { return };
+            cc.refresh_main(false);
+            if cc.view() == "bt" {
+                cc.refresh_bt();
             }
-            run(&["bluetoothctl", "power", if on { "off" } else { "on" }], 10)
-        }, move |_| {
-            if let Some(cc) = w.upgrade() {
-                cc.after(800, |cc| {
-                    cc.refresh_main(false);
-                    if cc.view() == "bt" {
-                        cc.refresh_bt();
-                    }
-                });
+            if on {
+                // paired devices reconnect a moment after the radio
+                cc.after(1500, |cc| cc.refresh_main(false));
             }
         });
     }
@@ -1562,9 +1632,15 @@ impl ControlCenter {
     }
 
     fn toggle_dnd(self: &Rc<Self>) {
-        let new = if system::dnd_state() { "false" } else { "true" };
-        run(&["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb", "-n", "-t", "bool", "-s", new], 15);
-        self.refresh_main(true);
+        let on = !self.last.borrow().dnd.unwrap_or_else(system::dnd_state);
+        self.last.borrow_mut().dnd = Some(on);
+        self.apply_state();
+        let w = self.me.clone();
+        bg(move || system::set_dnd(on), move |_| {
+            if let Some(cc) = w.upgrade() {
+                cc.refresh_main(true);
+            }
+        });
     }
 
     fn toggle_rotation(self: &Rc<Self>) {
@@ -1612,12 +1688,12 @@ impl ControlCenter {
     }
 
     fn on_vol(&self, sc: &gtk::Scale) {
-        let v = sc.value() as i32;
+        if self.vol_sync.get() {
+            return;
+        }
+        // moving the slider unmutes, as before; only the latest level is applied, in order
+        system::set_volume(sc.value() as i32, self.muted.get());
         self.show_sound(false);
-        bg(move || {
-            run(&["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"], 15);
-            run(&["pactl", "set-sink-volume", "@DEFAULT_SINK@", &format!("{v}%")], 15);
-        }, |_| {});
     }
 
     // --- list views (Wi-Fi / Bluetooth) ---
@@ -1781,15 +1857,7 @@ impl ControlCenter {
         if self.wifi_sync.get() {
             return;
         }
-        let w = self.me.clone();
-        bg(move || run(&["nmcli", "radio", "wifi", if state { "on" } else { "off" }], 15), move |_| {
-            if let Some(cc) = w.upgrade() {
-                cc.after(1500, |cc| {
-                    cc.refresh_wifi(false);
-                    cc.refresh_main(false);
-                });
-            }
-        });
+        self.set_wifi(state);
     }
 
     fn refresh_wifi(self: &Rc<Self>, rescan: bool) {
@@ -2005,23 +2073,7 @@ impl ControlCenter {
         if self.bt_sync.get() {
             return;
         }
-        if !state {
-            self.bt_stop_discovery();
-        }
-        let w = self.me.clone();
-        bg(move || {
-            if state {
-                run(&["rfkill", "unblock", "bluetooth"], 15);
-            }
-            run(&["bluetoothctl", "power", if state { "on" } else { "off" }], 10)
-        }, move |_| {
-            if let Some(cc) = w.upgrade() {
-                cc.after(800, |cc| {
-                    cc.refresh_bt();
-                    cc.refresh_main(false);
-                });
-            }
-        });
+        self.set_bt(state);
     }
 
     fn bt_busy(&self, msg: &str) {

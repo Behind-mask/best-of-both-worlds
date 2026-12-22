@@ -943,3 +943,22 @@ following the pointer to another screen is checked by reading the code only; a c
 Deliberate differences: non-standard JSON in `screens.json` (`NaN`, `Infinity`, lone surrogates,
 integers past 64 bits) now counts as an unusable layout; a `last-user` file or program output
 that is not UTF-8 no longer stops the login screen.
+
+### Control Center: faster switches
+
+Measured on this computer: `pactl` 16 ms a call, `nmcli` 60 ms, `bluetoothctl` 80 ms, a D-Bus
+property 1–4 ms. Changes:
+
+| Control | Before | Now |
+| --- | --- | --- |
+| Volume slider | 2 `pactl` per step, all at once (a drag could end on the wrong level) | one worker applies only the latest level, in order (a 45-step drag: 11 calls, ending on the slider's value); unmutes once |
+| Sound (mute) | 3 `pactl` on the main thread (~50 ms) | the known state flips at once, 1 `pactl` in the background |
+| Wi-Fi | `nmcli`, tile changed after a fixed 1.2 s | NetworkManager's `WirelessEnabled` over D-Bus; tile changes at once (`nmcli` if refused) |
+| Bluetooth | `rfkill` + `bluetoothctl`, tile after a fixed 0.8 s | BlueZ `Adapter1.Powered` over D-Bus, `rfkill` only when soft-blocked; tile at once (`bluetoothctl` if refused) |
+| Focus | `xfconf-query` on the main thread | Xfconf over D-Bus in the background; tile at once |
+| Opening | 4 `pactl` calls on the main thread while building | none: the level and mute state arrive from the background refresh |
+| While open | 2 `pactl` every 2 s | one `pactl subscribe` for the window's life; reads only on a change |
+
+Checked against pretend NetworkManager, BlueZ and `pactl` on a private bus: every tile shows
+its new state within 0.15 s of the tap, and a refused D-Bus switch falls back to the commands.
+Dark Mode keeps `theme-toggle`'s panel restart: without it the panel does not fully repaint.
