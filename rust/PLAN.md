@@ -200,7 +200,7 @@ Always-running processes first, biggest saving first:
    `rust/dock-preview-center`, x11rb only. Step 9 is complete.)*
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
-    `app-uninstall`, `touch-text-boxes`.
+    `app-uninstall`, `touch-text-boxes`. *(`alt-f4` done: `rust/alt-f4`, x11rb only.)*
 
 Stays as shell: `volume-key`, `cc-open`, `clipboard-popup`, `clipman-start`, `menu-popup`,
 `mac-lock`, `win-key`, `default-apps`, `network-settings`, `wallpaper-settings`,
@@ -703,3 +703,22 @@ where the pointer went), left alone when the dock moves it at the same width or 
 every monitor using the whole screen, a monitor added while running (read again), and other
 programs' popups, narrow ones, ones not near the bottom, normal windows and short ones left
 alone; 20 popups shown and closed at once did not upset it. Every popup ended in the same place.
+
+### Step 10: alt-f4
+
+Run 100 times in a row on a test display with an ordinary window active (each run sends the
+close request and exits):
+
+| | Time per run | Peak RSS |
+| --- | --- | --- |
+| Python `alt-f4` | 69 ms | 16 MB |
+| Rust `alt-f4` | 3 ms | 2.5 MB |
+
+Behaviour checked against the Python one on a test display, the test script acting as the
+window manager and recording what reached it, with a stand-in `mac-power`. The same in all 12
+cases: no active-window property, active window 0, and the desktop window (also when the desktop
+type is second in the list) open `mac-power power`; an ordinary window, one with no type, one
+whose type is not 32-bit, and an active window given as two CARDINALs get the same
+`_NET_CLOSE_WINDOW` (format 32, data 0, 2) sent to the root; an active-window property that is
+not 32-bit counts as none; an active window that no longer exists, a missing `mac-power` and no
+display end with exit status 1 and nothing sent.

@@ -12,6 +12,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "alt-f4"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "x11rb",
+]
+
+[[package]]
 name = "atk"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
