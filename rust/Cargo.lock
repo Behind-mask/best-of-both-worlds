@@ -1008,6 +1008,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "touch-text-boxes"
+version = "0.1.0"
+
+[[package]]
 name = "touch-to-laptop"
 version = "0.1.0"
 dependencies = [

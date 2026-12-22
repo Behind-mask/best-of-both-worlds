@@ -205,7 +205,8 @@ Always-running processes first, biggest saving first:
     done: `rust/dock-recents`, GIO only for other apps, SQLite loaded when needed.
     `system-settings` done: `rust/system-settings`, GTK 3 as before, with the Network, Wallpaper
     and Default Apps pages built in and NetworkManager's libnm loaded when Network opens.
-    `app-uninstall` done: `rust/app-uninstall`, GTK 3 as before.)*
+    `app-uninstall` done: `rust/app-uninstall`, GTK 3 as before. `touch-text-boxes` done:
+    `rust/touch-text-boxes`, the standard library only. Step 10 is complete.)*
 
 Stays as shell: `volume-key`, `cc-open`, `clipboard-popup`, `clipman-start`, `menu-popup`,
 `mac-lock`, `win-key`, `default-apps`, `network-settings`, `wallpaper-settings`,
@@ -871,3 +872,26 @@ Escape (ignored while it runs), Shift+Tab then Space, the window manager's close
 password window (closes quietly), success (`notify-send`, files in the Trash). One change: if
 the program's error output is not UTF-8, the Python one stopped with the spinner gone and the
 window stuck; this one shows the error.
+
+### Step 10: touch-text-boxes
+
+Fifteen runs each with the real system launchers and an empty home (median):
+
+| | Adding (8 copies made) | Again (nothing to do) | `--undo` | Peak RSS |
+| --- | --- | --- | --- | --- |
+| Python `touch-text-boxes` | 46 ms | 45 ms | 45 ms | 12 MB |
+| Rust `touch-text-boxes` | 3.8 ms | 3.0 ms | 3.1 ms | 2.3 MB |
+
+Checked against the Python one with a made-up set of launchers (add, add again, undo, undo
+again; output, exit status and every file's contents and mode the same): the flag after the
+program, after `env VAR=…` (not past an option that has `=`), before Flatpak's `@@u`/`@@`,
+on every Exec line including actions, on empty and `env`-only lines; `\r\n` and `\r` line ends
+read as Python reads them; no last newline; `[Desktop Entry]` with spaces around it, or
+missing (no mark, so undo edits instead of removing); Python's whitespace (`\x1c`, no-break
+space); a launcher already flagged, and one of your own (flag added, then taken out again,
+mark-less); the first match along `XDG_DATA_DIRS` (an empty entry and `..` included) and the
+Flatpak export folders; `XDG_DATA_HOME`; and the cases that stopped the Python one (a file
+that is not UTF-8, the folder being a file or read-only, a copy that cannot be removed, a
+folder with a launcher's name), which stop this one with exit status 1 after the same lines
+and with Python's last traceback line. Then the real launchers on this computer, read-only,
+into an empty home: the same 8 copies, byte for byte, and the same undo.
