@@ -202,7 +202,9 @@ Always-running processes first, biggest saving first:
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
     `app-uninstall`, `touch-text-boxes`. *(`alt-f4` and `immersive-toggle` done: `rust/alt-f4`,
     `rust/immersive-toggle`, x11rb only. `mac-power` done: `rust/mac-power`, GTK 3 as before. `dock-recents`
-    done: `rust/dock-recents`, GIO only for other apps, SQLite loaded when needed.)*
+    done: `rust/dock-recents`, GIO only for other apps, SQLite loaded when needed.
+    `system-settings` done: `rust/system-settings`, GTK 3 as before, with the Network, Wallpaper
+    and Default Apps pages built in and NetworkManager's libnm loaded when Network opens.)*
 
 Stays as shell: `volume-key`, `cc-open`, `clipboard-popup`, `clipman-start`, `menu-popup`,
 `mac-lock`, `win-key`, `default-apps`, `network-settings`, `wallpaper-settings`,
@@ -804,3 +806,36 @@ the same. A `.desktop` file GIO cannot use (missing, broken, its program not ins
 both with exit status 1. Then all 214 `.desktop` files on the desktop, read-only against the
 real files: the same output from both (111 lines). Not covered: sorting two entries for the
 same file with the same date and MIME type (Python then compared the sets of programs).
+
+### Step 10: system-settings
+
+Five runs each on a test display with its own session bus and home, time from start until the
+window is on screen, then memory and CPU time 3 s later (median):
+
+| | Network | Wallpaper | Default Apps | Mouse (Xfce, embedded) | RSS | CPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| Python `system-settings` | 642 ms | 578 ms | 971 ms | 506 ms | 64–71 MB | 0.66–1.00 s |
+| Rust `system-settings` | 331 ms | 239 ms | 485 ms | 239 ms | 39–44 MB | 0.39–0.64 s |
+
+`rust/system-settings` is one program with the three pages that were Python modules (Network,
+Wallpaper, Default Apps) built in. Network loads NetworkManager's `libnm.so.0` when it opens, as
+Python's `NM` module did, so names, speeds and hardware text are libnm's own. Wallpaper keeps
+the same thumbnail cache (`~/.cache/wallpaper-settings`, same file names) and loads pictures in
+a thread. The "this page could not load" page was not ported: built-in pages cannot fail to
+import. The Python pages stay in `home/.local/share/bobw-settings/pages/` for the Python
+`system-settings`, which is used if the Rust build fails.
+
+Checked against the Python one side by side on two test displays (each with its own home, fake
+`xfconf-query`, `nmcli`, `nm-connection-editor` and `flatpak`, and `/var/lib/bobw-greeter`
+replaced by an empty folder): screenshots identical for the first page, Network (list, Wi-Fi
+and Ethernet details from the real NetworkManager, Escape back, an unknown device), Wallpaper,
+Default Apps (main list, by file type with ".pdf" typed, by link type, Escape back), sidebar
+search with and without matches, Return opening the embedded Mouse settings, an unknown page and
+the embedded Keyboard settings. The only differences were the blinking text cursor and the
+fading overlay scrollbar, which changed from shot to shot in both directions. Same
+`xfconf-query` calls and a byte-identical lock screen JPEG (mode 644) for Desktop, Lock Screen,
+Both and "Same as…"; 49 of 51 thumbnail cache files byte-identical (the other two are the test
+pictures, at different paths in the two homes); the Wi-Fi switch ran `nmcli radio wifi off`
+then `on`; the unplugged Ethernet switch did nothing; choosing a PDF viewer, a terminal and the
+web browser wrote the same `mimeapps.list`, `helpers.rc` and helper `.desktop` files and the
+same Flatpak calls in the same order. Not checked by hand on the real desktop.

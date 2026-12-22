@@ -1,0 +1,15 @@
+[package]
+name = "system-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bobw.workspace = true
+gtk.workspace = true
+gdk.workspace = true
+gio.workspace = true
+glib.workspace = true
+pango.workspace = true
+pangocairo.workspace = true
+libc.workspace = true
