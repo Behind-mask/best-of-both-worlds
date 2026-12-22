@@ -62,7 +62,7 @@ All scripts are in `home/.local/bin/`.
 | `dock-recents` | Supplies "recent items" for the dock's right-click menu. |
 | `lite-updates`, `lite-update-tray-autohide` | Gives the updates window the right dock icon; shows the update icon only when there are updates. |
 | `blueman-tray-blocker` | Stops a second Bluetooth icon appearing. |
-| `mac-power` | macOS-style "Are you sure you want to shut down / restart / log out?" with a 60 second countdown, and the power-button dialog (Shut Down, Restart, Sleep, Log Out). Used by the menu, Ctrl+Alt+Delete and Shift+Super+Q. |
+| `mac-power` | macOS-style "Are you sure you want to shut down / restart / log out?" with a 60 second countdown, and the power-button dialog (Shut Down, Restart, Sleep, Log Out). Used by the menu, Ctrl+Alt+Delete and Shift+Super+Q. A Rust program (GTK 3, built at install from `rust/`). |
 | `alt-f4` | Alt+F4 as on Windows: closes the active window, and on the desktop opens that shut down dialog (Xfce opened its own log out dialog there). A small Rust program (built at install from `rust/`). |
 | `power-key-watch` | Opens that dialog when the power button is pressed. A small Rust program (built at install from `rust/`). |
 | `mac-lock` | Locks the screen with the macOS-style lock screen (Super+L, Ctrl+Super+Q, menu). First saves the screen layout, so the lock screen shows on the screens you are using. |

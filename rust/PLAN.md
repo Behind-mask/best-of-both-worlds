@@ -201,7 +201,7 @@ Always-running processes first, biggest saving first:
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
     `app-uninstall`, `touch-text-boxes`. *(`alt-f4` and `immersive-toggle` done: `rust/alt-f4`,
-    `rust/immersive-toggle`, x11rb only.)*
+    `rust/immersive-toggle`, x11rb only. `mac-power` done: `rust/mac-power`, GTK 3 as before.)*
 
 Stays as shell: `volume-key`, `cc-open`, `clipboard-popup`, `clipman-start`, `menu-popup`,
 `mac-lock`, `win-key`, `default-apps`, `network-settings`, `wallpaper-settings`,
@@ -747,3 +747,27 @@ immersive property with no items (counts as off); a list file that is not UTF-8,
 `~/.config`, an active window that no longer exists and an 8-bit active-window property all end
 with exit status 1 at the same point. The one difference on purpose: with no display the Python
 one crashed (segmentation fault); the Rust one ends with exit status 1.
+
+### Step 10: mac-power
+
+On a test display with its own session bus, eight runs each, median:
+
+| | Dialog shown after | RSS with the dialog open | `sleep` (no dialog) |
+| --- | --- | --- | --- |
+| Python `mac-power` | 289 ms | 62 MB | 259 ms |
+| Rust `mac-power` | 129 ms | 37 MB | 66 ms |
+
+Most of what is left is GTK itself. The application id stays `local.bobw.MacPower`, so a
+second call goes to the dialog already open, whichever version it is.
+
+Behaviour checked against the Python one on two test displays side by side, each with its own
+session bus and home, with stand-ins for `xfce4-session-logout` and `xflock4`. Every
+screenshot was the same pixel for pixel (power dialog, the question dialogs, Tab and
+Shift+Tab focus, light and dark theme), and so were the window's place, size, type, state,
+class and application id. Return, keypad Enter, Tab then Space, Down Down Space, Escape and the
+window manager's close did the same; `sleep` and `lock` run at once in a new session; a missing
+`xflock4` gives the same message; an unknown word gives the usage and exit status 2, also when
+handed to a dialog already open (the message then comes from the open one, as before); a second
+call replaces the open dialog; left alone, the restart question restarts after 60 seconds. The
+only difference: a screenshot 10 s into the countdown showed 50 in one and 49 in the other,
+because GLib's one-second timers fire on whole seconds; both ran the restart at the same time.
