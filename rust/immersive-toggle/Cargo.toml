@@ -1,0 +1,9 @@
+[package]
+name = "immersive-toggle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Plain X11, no toolkit: it starts at once.
+[dependencies]
+x11rb.workspace = true

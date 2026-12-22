@@ -200,7 +200,8 @@ Always-running processes first, biggest saving first:
    `rust/dock-preview-center`, x11rb only. Step 9 is complete.)*
 10. The once-per-use ones, where start-up time is what counts: `alt-f4`, `immersive-toggle`,
     `mac-power`, `dock-recents`, then `system-settings` (its pages are Python modules too) and
-    `app-uninstall`, `touch-text-boxes`. *(`alt-f4` done: `rust/alt-f4`, x11rb only.)*
+    `app-uninstall`, `touch-text-boxes`. *(`alt-f4` and `immersive-toggle` done: `rust/alt-f4`,
+    `rust/immersive-toggle`, x11rb only.)*
 
 Stays as shell: `volume-key`, `cc-open`, `clipboard-popup`, `clipman-start`, `menu-popup`,
 `mac-lock`, `win-key`, `default-apps`, `network-settings`, `wallpaper-settings`,
@@ -722,3 +723,27 @@ whose type is not 32-bit, and an active window given as two CARDINALs get the sa
 `_NET_CLOSE_WINDOW` (format 32, data 0, 2) sent to the root; an active-window property that is
 not 32-bit counts as none; an active window that no longer exists, a missing `mac-power` and no
 display end with exit status 1 and nothing sent.
+
+### Step 10: immersive-toggle
+
+Ten times on and off on a test display, average per run, shell start included. Turning it on
+waits 450 ms on purpose (0.15 s for the window manager to un-maximize, 0.3 s before insisting
+on the size once more):
+
+| | On | Off | Peak RSS |
+| --- | --- | --- | --- |
+| Python `immersive-toggle` | 529 ms | 49 ms | 13.5 MB |
+| Rust `immersive-toggle` | 478 ms | 14 ms | 2.7 MB |
+
+Behaviour checked against the Python one on a test display 3840 wide, the test script acting as
+the window manager and recording every `_NET_WM_STATE` message, resize request and property
+change, and the remembered-apps file after each run. The same in 22 of 23 cases: no active
+window or window 0; Chrome, Firefox (110 px), an unknown app and a window with no class turned
+on and off again; Brave on the right-hand of two monitors, a window above the top edge, one
+whose middle is outside every monitor (the first monitor), one inside a frame; an existing
+`~/.config/immersive-apps` with spaces, `\r\n`, `\r`, control separators, a no-break space and
+blank lines, read as Python reads it; a class that is not UTF-8 and one in capitals; an
+immersive property with no items (counts as off); a list file that is not UTF-8, a missing
+`~/.config`, an active window that no longer exists and an 8-bit active-window property all end
+with exit status 1 at the same point. The one difference on purpose: with no display the Python
+one crashed (segmentation fault); the Rust one ends with exit status 1.
