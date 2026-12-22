@@ -18,7 +18,12 @@
 //! - xfce4-panel hides and shows a bar when its screen goes away or comes back, but leaves the
 //!   hidden bar's invisible hover strip at the screen edge, on top of the strip of the bar
 //!   that is still there, and the bar stops sliding in. So when the set of bars that should
-//!   be showing changes, the panel is restarted once (about a second).
+//!   be showing changes, the panel is restarted once (about a second). The panel can also
+//!   leave such a strip behind later on its own (seen after a restart with the laptop screen
+//!   off). So whenever a panel window appears, and a few seconds after each restart, the
+//!   panel's hover strips are compared: two with exactly the same place and size mean one
+//!   is a hidden bar's, covering the real one, and the panel is restarted once more (at most
+//!   once a minute, and not again if that did not help).
 //! - The lock screen runs on a separate X server that knows nothing of this layout. So the
 //!   layout is written to /var/lib/bobw-greeter/screens.json each time it changes, and the
 //!   lock screen sets its screens the same way. `touch-to-laptop --save-layout` writes it once
@@ -42,6 +47,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
+use x11rb::protocol::xproto::{self, ConnectionExt as _};
+use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
 const BUILTIN: [&str; 3] = ["eDP", "LVDS", "DSI"];
@@ -501,6 +508,59 @@ fn save_greeter_layout(scr: &Screens, lids: &[String]) {
     }
 }
 
+/// Two of the panel's hover strips (the thin windows an auto-hiding bar leaves at the screen
+/// edge) in exactly the same place: one belongs to a bar that is hidden and covers the other.
+fn stray_strip(c: &RustConnection, root: u32) -> bool {
+    let Ok(tree) = c.query_tree(root).map_err(|_| ()).and_then(|ck| ck.reply().map_err(|_| ())) else { return false };
+    let class: Vec<_> = tree.children.iter()
+        .map(|&w| c.get_property(false, w, xproto::AtomEnum::WM_CLASS, xproto::AtomEnum::STRING, 0, 64).ok())
+        .collect();
+    let attrs: Vec<_> = tree.children.iter().map(|&w| c.get_window_attributes(w).ok()).collect();
+    let geoms: Vec<_> = tree.children.iter().map(|&w| c.get_geometry(w).ok()).collect();
+    let mut seen: HashSet<(i16, i16, u16, u16)> = HashSet::new();
+    for ((ck, a), g) in class.into_iter().zip(attrs).zip(geoms) {
+        let (Some(Ok(cl)), Some(Ok(a)), Some(Ok(g))) =
+            (ck.map(|k| k.reply()), a.map(|k| k.reply()), g.map(|k| k.reply())) else { continue };
+        if !cl.value.starts_with(b"xfce4-panel\0") || a.map_state != xproto::MapState::VIEWABLE {
+            continue;
+        }
+        let thin = g.height <= 3 || g.width <= 3;
+        if thin && !seen.insert((g.x, g.y, g.width, g.height)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Restarts of the panel for a stray strip: at most once a minute, and not again while one
+/// did not help (until the strips are fine again).
+struct StripFix {
+    last: Option<Instant>,
+    gave_up: bool,
+}
+
+impl StripFix {
+    /// true when it restarted the panel
+    fn check(&mut self, c: &RustConnection, root: u32) -> bool {
+        if !stray_strip(c, root) {
+            self.gave_up = false;
+            return false;
+        }
+        if self.gave_up {
+            return false;
+        }
+        if self.last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            eprintln!("touch-to-laptop: a stray hover strip is still there after restarting the panel");
+            self.gave_up = true;
+            return false;
+        }
+        eprintln!("touch-to-laptop: a hidden bar's hover strip covers a visible one: restarting the panel");
+        self.last = Some(Instant::now());
+        restart_panel();
+        true
+    }
+}
+
 struct App {
     files: Files,
     lids: Vec<String>,
@@ -597,35 +657,65 @@ fn main() {
         Ok(ck) => ck.ignore_error(),
         Err(_) => std::process::exit(1),
     }
+    // windows appearing: a panel window may bring a stray hover strip
+    let aux = xproto::ChangeWindowAttributesAux::new().event_mask(xproto::EventMask::SUBSTRUCTURE_NOTIFY);
+    if let Ok(ck) = c.change_window_attributes(root, &aux) {
+        ck.ignore_error();
+    }
     let _ = c.flush();
     let fd = c.stream().as_raw_fd();
-    let drain = || loop {
-        match c.poll_for_event() {
-            Ok(Some(_)) => {}
-            Ok(None) => break,
-            Err(_) => {
-                eprintln!("touch-to-laptop: lost the connection to the X server");
-                std::process::exit(1)
+    // (screens changed, a window appeared)
+    let drain = || {
+        let (mut screens, mut mapped) = (false, false);
+        loop {
+            match c.poll_for_event() {
+                Ok(Some(Event::MapNotify(_))) => mapped = true,
+                Ok(Some(Event::RandrScreenChangeNotify(_))) => screens = true,
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => {
+                    eprintln!("touch-to-laptop: lost the connection to the X server");
+                    std::process::exit(1)
+                }
             }
         }
+        (screens, mapped)
     };
 
     let mut app = App { files, lids, shown: None };
+    let mut fix = StripFix { last: None, gave_up: false };
     app.apply();
     let mut lid = lid_closed(&app.lids);
+    // when to compare the hover strips (a few seconds after start, a restart or a new window)
+    let mut check_at = Some(Instant::now() + Duration::from_secs(4));
     loop {
         // the lid has no X event: peek each second
-        let timeout = if app.lids.is_empty() { -1 } else { 1000 };
+        let mut timeout: i32 = if app.lids.is_empty() { -1 } else { 1000 };
+        if let Some(t) = check_at {
+            let left = t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as i32;
+            timeout = if timeout < 0 { left } else { timeout.min(left) };
+        }
         let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let r = unsafe { libc::poll(&mut p, 1, timeout) };
-        if r <= 0 && lid_closed(&app.lids) == lid {
+        let (screens, mapped) = if r > 0 { drain() } else { (false, false) };
+        if mapped {
+            check_at = Some(Instant::now() + Duration::from_millis(1500));
+        }
+        if screens || lid_closed(&app.lids) != lid {
+            std::thread::sleep(Duration::from_millis(700)); // let a burst of screen changes settle
+            drain();
+            app.apply();
+            lid = lid_closed(&app.lids);
+            drain(); // our own xrandr changes: already handled
+            check_at = Some(Instant::now() + Duration::from_secs(4));
             continue;
         }
-        drain();
-        std::thread::sleep(Duration::from_millis(700)); // let a burst of screen changes settle
-        drain();
-        app.apply();
-        lid = lid_closed(&app.lids);
-        drain(); // our own xrandr changes: already handled
+        if check_at.is_some_and(|t| Instant::now() >= t) {
+            check_at = None;
+            if fix.check(&c, root) {
+                drain();
+                check_at = Some(Instant::now() + Duration::from_secs(4));
+            }
+        }
     }
 }
