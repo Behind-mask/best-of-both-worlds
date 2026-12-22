@@ -10,6 +10,26 @@ if [ "$want" = light ]; then
 else
   t=WhiteSur-Dark;  i=WhiteSur-dark;  dm=true;  scheme=prefer-dark
 fi
+# Dock, menu, clipboard and top-bar text colors live in each WhiteSur theme, so every open
+# program (the top bar and dock included) picks them up with the theme, without a restart.
+# They must be there before the theme changes; put them in if a theme lacks them or has old
+# ones (a theme update drops them).
+begin='/* best-of-both-worlds colors */'; end='/* end best-of-both-worlds colors */'
+for m in dark light; do
+  src=~/.config/gtk-3.0/dock-$m.css
+  [ -f "$src" ] || continue
+  [ $m = dark ] && d=~/.themes/WhiteSur-Dark/gtk-3.0 || d=~/.themes/WhiteSur-Light/gtk-3.0
+  block="$begin
+$(cat "$src")
+$end"
+  for f in "$d/gtk.css" "$d/gtk-dark.css"; do
+    [ -w "$f" ] || continue
+    have=$(awk -v b="$begin" -v e="$end" '$0==b{on=1} on{print} $0==e{on=0}' "$f")
+    [ "$have" = "$block" ] && continue
+    awk -v b="$begin" -v e="$end" '$0==b{on=1} !on{print} $0==e{on=0}' "$f" > "$f.new" &&
+      printf '%s\n' "$block" >> "$f.new" && mv -f "$f.new" "$f"
+  done
+done
 # Xfce: windows, borders, icons, panels
 xfconf-query -c xsettings -p /Net/ThemeName -s $t
 xfconf-query -c xfwm4 -p /general/theme -s $t
@@ -28,13 +48,19 @@ if gsettings list-keys org.linuxliteos.LiteTerminal >/dev/null 2>&1; then
   gsettings set org.linuxliteos.LiteTerminal background "$bg"
   gsettings set org.linuxliteos.LiteTerminal foreground "$fg"
 fi
-# Dock + window-preview colors
 cp ~/.config/gtk-3.0/dock-$want.css ~/.config/gtk-3.0/dock-colors.css
 # Top bar: frosted background so it reads well when it slides over windows
 if [ "$want" = light ]; then rgba="-s 0.965 -s 0.965 -s 0.975 -s 0.93"; else rgba="-s 0.13 -s 0.13 -s 0.15 -s 0.93"; fi
 xfconf-query -c xfce4-panel -p /panels/panel-1/background-style -n -t uint -s 1
 xfconf-query -c xfce4-panel -p /panels/panel-1/background-rgba -n -t double -t double -t double -t double $rgba
-xfce4-panel -r
+# The top bar and dock follow the settings above while running, so they are not restarted.
+# Only a top bar started before ~/.config/gtk-3.0/gtk.css last changed still has the old file,
+# which set the colors itself: restart that one (once, after an update).
+css=$(stat -c %Y ~/.config/gtk-3.0/gtk.css 2>/dev/null || echo 0)
+for p in $(pgrep -u "$(id -u)" -x xfce4-panel); do
+  started=$(( $(date +%s) - $(ps -o etimes= -p "$p") ))
+  if [ "$started" -le "$css" ]; then xfce4-panel -r; break; fi
+done
 # Clipman loads its top-bar icon only at start, and light and dark use different ones:
 # restart it (history is kept) through clipman-start, which keeps its Super+V card style
 if pidof xfce4-clipman >/dev/null && [ -x ~/.local/bin/clipman-start ]; then

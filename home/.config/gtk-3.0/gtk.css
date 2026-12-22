@@ -4,7 +4,8 @@ scrolledwindow undershoot.top, scrolledwindow undershoot.right, scrolledwindow u
 
 
 /* === macOS-style desktop tweaks === */
-@import url("dock-colors.css");
+/* Colors (@dock_bg, @list_fg, ...): defined in the WhiteSur themes by theme-toggle, so they
+   change with light and dark without restarting anything (dock-colors.css is the copy for now). */
 
 /* Dock: glassy rounded shelf */
 #docklike-23 > box,
