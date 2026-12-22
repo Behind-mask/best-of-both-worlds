@@ -213,7 +213,10 @@ Stays as shell: `volume-key`, `cc-open`, `clipboard-popup`, `clipman-start`, `me
 `portal-display-fix`, `theme-toggle` and all `*-undo` scripts. They are a few lines, start in a
 millisecond under `sh`, and mostly edit files or run one command. `lite-updates` and
 `lite-update-tray-autohide` wrap the distro's own Python program and stay Python.
-The greeter (`greeter/greeter.py`) is outside `home/.local/bin` and not part of this move.
+The greeter (`greeter/greeter.py`) is outside `home/.local/bin`; it moved last, after step 10:
+`rust/bobw-greeter`, GTK 3 as before, with LightDM's library loaded at run time.
+`greeter/setup.sh` installs it next to `greeter.py`, and the session wrapper tests the Rust one
+first, then the Python one, then falls back to `lightdm-gtk-greeter`.
 
 ## Installer
 
@@ -895,3 +898,48 @@ that is not UTF-8, the folder being a file or read-only, a copy that cannot be r
 folder with a launcher's name), which stop this one with exit status 1 after the same lines
 and with Python's last traceback line. Then the real launchers on this computer, read-only,
 into an empty home: the same 8 copies, byte for byte, and the same undo.
+
+### After step 10: bobw-greeter (the login and lock screen)
+
+Ten runs each of `--preview lock --fullscreen` on a 1920×1080 virtual screen (median): time
+until the window is on screen, memory once settled, CPU used, and the `--check` self test the
+session wrapper runs when something changed.
+
+| | On screen | RSS | CPU | `--check` |
+| --- | --- | --- | --- | --- |
+| Python `greeter.py`, with the 5472×3648 lock picture | 1168 ms | 89 MB | 1320 ms | 1133 ms |
+| Rust `bobw-greeter`, with the same picture | 846 ms | 62 MB | 1050 ms | 813 ms |
+| Python, no picture (dark fallback) | 474 ms | 73 MB | 530 ms | 392 ms |
+| Rust, no picture | 277 ms | 46 MB | 300 ms | 176 ms |
+
+Decoding and scaling the large picture (gdk-pixbuf, the same C code in both) is about 600 ms of
+the start; the rest is roughly halved.
+
+Checked side by side with the Python one, both run at the same moment on their own virtual
+screens with an empty home, a pretend lid, touchscreen and accelerometer, and the real lock
+picture folder hidden:
+
+- `--preview` login and lock, full screen and windowed, a portrait screen, the fallback picture:
+  every screenshot pixel-identical (only the blinking text cursor differs). Typing, Enter, the
+  wrong-password shake, Caps Lock's icon, Escape, the touch keyboard button (keyboard up, password
+  box moved, power buttons hidden), the power buttons (`power sleep` and so on on stdout),
+  SIGTERM (exit 0).
+- Tablet, laptop and sideways posture from the accelerometer: the keyboard comes up and goes away
+  at the same moments; closing and opening the lid hides and shows it and its button.
+- Under a real LightDM (`lightdm --test-mode` with an Xvfb standing in for Xephyr): the user list
+  and hint, the PAM password prompt, a wrong password, Escape: identical screenshots and the same
+  LightDM log. 18 variants of `screens.json` (valid, lid or screens changed, numbers as floats,
+  strings and booleans, Unicode digits, no `primary`, ties, an empty name, broken JSON, xrandr
+  failing): the same `xrandr` and `xinput` commands and messages; the three that stopped the
+  Python greeter (a number as the mode or rotation, a NUL byte) stop this one with exit status 1
+  and Python's last traceback line.
+- The session wrapper: Rust when its self test passes (remembered), Python when it fails, then
+  `lightdm-gtk-greeter`.
+
+Not tried: several monitors (Xvfb here makes only one that GTK 3 sees), so the password box
+following the pointer to another screen is checked by reading the code only; a correct password
+(it would have needed your password).
+
+Deliberate differences: non-standard JSON in `screens.json` (`NaN`, `Infinity`, lone surrogates,
+integers past 64 bits) now counts as an unusable layout; a `last-user` file or program output
+that is not UTF-8 no longer stops the login screen.

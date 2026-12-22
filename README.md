@@ -115,6 +115,8 @@ screen (through `light-locker`), like on a Mac.
 - Install on its own: `sudo sh greeter/setup.sh [wallpaper.jpg]` (the installer does this for you)
 - Change its picture with **Wallpaper** in the menu (no password needed). Your own picture comes from
   **About Me** in the menu.
+- The screen is a Rust program (`bobw-greeter`, GTK 3, built at install from `rust/`); the
+  Python `greeter.py` it was ported from is installed next to it as the fallback.
 - If the new screen cannot start, the standard Linux Lite login screen appears instead.
 - If logging in ever fails: press Ctrl+Alt+F2, log in with your name and password, then run
   `sudo touch /etc/lightdm/bobw-greeter.disable && sudo systemctl restart lightdm`.

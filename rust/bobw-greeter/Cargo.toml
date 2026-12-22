@@ -1,0 +1,17 @@
+[package]
+name = "bobw-greeter"
+version = "0.1.0"
+edition = "2021"
+description = "macOS-style login and lock screen for LightDM (Rust port of greeter/greeter.py)"
+
+[dependencies]
+bobw.workspace = true
+gtk.workspace = true
+gtk-sys.workspace = true
+gdk.workspace = true
+gio.workspace = true
+glib.workspace = true
+pango.workspace = true
+pangocairo.workspace = true
+libc.workspace = true
+serde_json.workspace = true

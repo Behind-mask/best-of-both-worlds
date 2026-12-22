@@ -104,6 +104,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bobw-greeter"
+version = "0.1.0"
+dependencies = [
+ "bobw",
+ "gdk",
+ "gio",
+ "glib",
+ "gtk",
+ "gtk-sys",
+ "libc",
+ "pango",
+ "pangocairo",
+ "serde_json",
+]
+
+[[package]]
 name = "cairo-rs"
 version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

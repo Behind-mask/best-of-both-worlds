@@ -19,6 +19,13 @@ fi
 
 mkdir -p "$DEST"
 install -m 755 "$HERE/greeter.py" "$HERE/bobw-greeter-session" "$DEST/"
+# The Rust login screen, when the installer built it (greeter.py stays as its fallback).
+RUST_BIN="$HERE/../rust/target/release/bobw-greeter"
+if [ -x "$RUST_BIN" ]; then
+  install -m 755 "$RUST_BIN" "$DEST/bobw-greeter"
+else
+  rm -f "$DEST/bobw-greeter"
+fi
 install -m 644 "$HERE/undo.sh" "$DEST/"
 if [ -n "$WALL" ] && [ -f "$WALL" ]; then
   install -m 644 "$WALL" "$DEST/wallpaper.jpg"
