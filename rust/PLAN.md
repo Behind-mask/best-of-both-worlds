@@ -208,7 +208,11 @@ Always-running processes first, biggest saving first:
     `app-uninstall` done: `rust/app-uninstall`, GTK 3 as before. `touch-text-boxes` done:
     `rust/touch-text-boxes`, the standard library only. Step 10 is complete.)*
 
-Stays as shell: `volume-key`, `cc-open`, `clipboard-popup`, `clipman-start`, `menu-popup`,
+11. `clipboard-popup` *(done: `rust/clipboard-popup`, GTK 3. Not a port: it replaces Clipman, its
+    add-on and `clipman-start` with one program, and adds emojis. The shell `clipboard-popup` and
+    `clipman-start` are what runs when the Rust programs aren't built.)*
+
+Stays as shell: `volume-key`, `cc-open`, `menu-popup`,
 `mac-lock`, `win-key`, `default-apps`, `network-settings`, `wallpaper-settings`,
 `portal-display-fix`, `theme-toggle` and all `*-undo` scripts. They are a few lines, start in a
 millisecond under `sh`, and mostly edit files or run one command. `lite-updates` and

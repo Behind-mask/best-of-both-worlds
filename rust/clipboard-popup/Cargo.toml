@@ -1,0 +1,17 @@
+[package]
+name = "clipboard-popup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gtk.workspace = true
+gdk.workspace = true
+gio.workspace = true
+glib.workspace = true
+bobw.workspace = true
+x11rb.workspace = true
+pango.workspace = true
+pangocairo.workspace = true
+serde_json.workspace = true
+emojis = "0.9.1"

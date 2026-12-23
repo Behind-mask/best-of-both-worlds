@@ -1,8 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Clipman (card look)
-Comment=Starts the clipboard manager with the macOS-style card menu
-TryExec=xfce4-clipman
-Exec=@HOME@/.local/bin/clipman-start --login
+Name=Clipboard and emoji panel
+Comment=Keeps what you copy for the Super+V panel
+Exec=@HOME@/.local/bin/clipboard-popup --start
 OnlyShowIn=XFCE;
 Terminal=false

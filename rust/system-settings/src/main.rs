@@ -66,7 +66,6 @@ const SECTIONS: &[(Option<&str>, &[Item])] = &[
         ("default-apps", None, "Default Apps", Some("preferences-desktop-default-applications")),
         ("startup", Some("xfce-session-settings"), "Startup & Session", None),
         ("files", Some("thunar-settings"), "File Manager", None),
-        ("clipboard", Some("xfce4-clipman-settings"), "Clipboard", None),
         ("menu", Some("menulibre"), "Menu Editor", None),
     ]),
     (Some("System"), &[
@@ -98,7 +97,7 @@ fn keywords(pid: &str) -> &'static str {
 
 /// Settings apps that are not listed under "More": this window replaces them, or a page
 /// already opens them.
-const HIDDEN: &[&str] = &["system-settings", "xfce-settings-manager", "control-center", "network-settings",
+const HIDDEN: &[&str] = &["xfce4-clipman-settings", "system-settings", "xfce-settings-manager", "control-center", "network-settings",
     "wallpaper-settings", "default-apps", "xfce4-mime-settings", "nm-connection-editor"];
 
 const CSS: &str = "

@@ -59,6 +59,7 @@ install_packages() {
     pulseaudio-utils sound-theme-freedesktop curl light-locker gir1.2-lightdm-1
     pipewire-audio   # sound through PipeWire (replaces PulseAudio): earbuds keep a good mic and sound
     gnome-software gnome-software-plugin-flatpak flatpak   # the app store
+    fonts-noto-color-emoji   # emojis for the Super+V panel
     onboard iio-sensor-proxy at-spi2-core x11-xserver-utils   # touch keyboard, screen rotation
     libxi6 libxfixes3 libxtst6 libxrandr2)                     # touchscreen gestures
   [ -n "$(find /usr/lib -name libwhiskermenu.so -print -quit 2>/dev/null)" ] ||
@@ -152,7 +153,7 @@ RUST_HELPERS=(cc-tray volume-hud blueman-tray-blocker mac-notify control-center 
               desktop-widgets touch-gestures topbar-push
               topbar-buttons-filter fullscreen-edges teams-fix touch-to-laptop auto-rotate
               power-key-watch dock-preview-center alt-f4 immersive-toggle mac-power
-              dock-recents system-settings app-uninstall touch-text-boxes)
+              dock-recents system-settings app-uninstall touch-text-boxes clipboard-popup)
 
 build_rust() {
   [ -f "$SRC/rust/Cargo.toml" ] || return 1
