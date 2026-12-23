@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use glib::translate::ToGlibPtr;
 use gtk::gdk::keys::constants as key;
 use gtk::prelude::*;
-use gtk::{gdk, gio};
+use gtk::{cairo, gdk, gio};
 
 use clip::{Clip, Copied};
 use emoji::Emoji;
@@ -28,41 +28,55 @@ use grid::Grid;
 use store::{Item, Store};
 
 const APP_ID: &str = "local.bobw.Clipboard";
-const WIDTH: i32 = 364;
-const HEIGHT: i32 = 460;
+const WIDTH: i32 = 332;
+const HEIGHT: i32 = 422;
+/// Room around the panel for its shadow (the margin in CSS).
+const SHADOW: i32 = 24;
 const RECENT: &str = "Recent";
 
 const CSS: &str = "
 window.clip-panel { background: transparent; }
-.clip-panel .panel { background-color: @p_bg; border: 1px solid @p_edge; border-radius: 14px; color: @p_fg; }
-.clip-panel label { color: @p_fg; }
+.clip-panel .panel { background-color: @p_bg; border: 1px solid @p_edge; border-radius: 12px; color: @p_fg;
+  margin: 24px; box-shadow: 0 6px 20px rgba(0,0,0,0.34), 0 0 1px rgba(0,0,0,0.5); }
+.clip-panel label { color: @p_fg; font-size: 10pt; font-weight: 400; }
 .clip-panel scrolledwindow, .clip-panel viewport, .clip-panel list { background: transparent; border: none; }
-.clip-panel .tabs { background-color: @p_card; border-radius: 9px; padding: 2px; }
+.clip-panel scrolledwindow undershoot, .clip-panel scrolledwindow overshoot { background: none; }
+.clip-panel separator { background-color: @p_line; min-height: 1px; }
 .clip-panel button { background: none; border: none; box-shadow: none; outline: none; text-shadow: none;
-  min-height: 0; min-width: 0; padding: 4px 8px; border-radius: 7px; color: @p_fg; }
-.clip-panel button:hover { background-color: @p_hover; }
-.clip-panel .tabs button:checked { background-color: @p_accent; }
-.clip-panel .tabs button:checked label { color: #ffffff; }
-.clip-panel entry { background-image: none; background-color: @p_card; border: 1px solid @p_edge; box-shadow: none;
-  border-radius: 9px; min-height: 30px; color: @p_fg; caret-color: @p_fg; }
-.clip-panel row { background: none; padding: 3px 0; outline: none; }
-.clip-panel row .card { background-color: @p_card; border: 1px solid @p_edge; border-radius: 10px; padding: 7px 6px 7px 12px; }
-.clip-panel row:hover .card { background-color: @p_hover; }
-.clip-panel row:selected .card { background-color: @p_accent; border-color: @p_accent; }
-.clip-panel row:selected label, .clip-panel row:selected button { color: #ffffff; }
-.clip-panel row button { padding: 2px 6px; opacity: 0.55; }
-.clip-panel row button:hover { opacity: 1; }
-.clip-panel .groups button { padding: 5px 4px; }
-.clip-panel .empty { opacity: 0.6; }
+  min-height: 0; min-width: 0; padding: 3px 8px; border-radius: 6px; color: @p_dim; }
+.clip-panel .tabs { background-color: @p_field; border-radius: 7px; padding: 2px; }
+.clip-panel .tabs button { padding: 2px 8px; border-radius: 6px; }
+.clip-panel .tabs button:checked { background-color: @p_thumb; box-shadow: 0 1px 2px rgba(0,0,0,0.22); }
+.clip-panel .tabs button:checked label { font-weight: 500; }
+.clip-panel entry { background-image: none; background-color: @p_field; border: none; box-shadow: none;
+  border-radius: 7px; min-height: 28px; padding: 0 7px; font-size: 10pt; color: @p_fg; caret-color: @p_accent; }
+.clip-panel entry image { color: @p_dim; }
+.clip-panel row { background: none; padding: 0; margin: 0; border-radius: 7px; outline: none; }
+.clip-panel row .item { padding: 7px 4px 7px 9px; min-height: 22px; }
+.clip-panel row image.kind { color: @p_dim; }
+.clip-panel row button { padding: 3px; border-radius: 99px; opacity: 0; }
+.clip-panel row:hover { background-color: @p_hover; }
+.clip-panel row:hover button, .clip-panel row:selected button { opacity: 1; }
+.clip-panel row button:hover { background-color: @p_hover; }
+.clip-panel row:selected { background-color: @p_accent; }
+.clip-panel row:selected label, .clip-panel row:selected button, .clip-panel row:selected image.kind { color: #ffffff; }
+.clip-panel .foot { min-height: 34px; padding: 0 8px; }
+.clip-panel .foot label { color: @p_dim; font-size: 9pt; }
+.clip-panel .foot button { padding: 5px; }
+.clip-panel .foot button:hover, .clip-panel .foot button:hover label { color: @p_fg; }
+.clip-panel .foot button.here { color: @p_accent; }
+.clip-panel .empty { color: @p_dim; }
 ";
 
 const DARK: &str = "
-@define-color p_bg rgba(36,36,42,0.98); @define-color p_fg #f2f2f5; @define-color p_edge rgba(255,255,255,0.11);
-@define-color p_card rgba(255,255,255,0.065); @define-color p_hover rgba(255,255,255,0.13); @define-color p_accent #0a84ff;
+@define-color p_bg rgba(43,43,45,0.985); @define-color p_edge rgba(255,255,255,0.14); @define-color p_line rgba(255,255,255,0.09);
+@define-color p_fg #ececee; @define-color p_dim rgba(235,235,245,0.55); @define-color p_accent #0a84ff;
+@define-color p_field rgba(255,255,255,0.08); @define-color p_thumb rgba(255,255,255,0.20); @define-color p_hover rgba(255,255,255,0.08);
 ";
 const LIGHT: &str = "
-@define-color p_bg rgba(248,248,250,0.99); @define-color p_fg #1d1d1f; @define-color p_edge rgba(0,0,0,0.10);
-@define-color p_card rgba(0,0,0,0.04); @define-color p_hover rgba(0,0,0,0.08); @define-color p_accent #007aff;
+@define-color p_bg rgba(246,246,246,0.99); @define-color p_edge rgba(0,0,0,0.13); @define-color p_line rgba(0,0,0,0.09);
+@define-color p_fg #262628; @define-color p_dim rgba(60,60,67,0.62); @define-color p_accent #007aff;
+@define-color p_field rgba(0,0,0,0.06); @define-color p_thumb #ffffff; @define-color p_hover rgba(0,0,0,0.055);
 ";
 
 extern "C" {
@@ -79,6 +93,7 @@ struct Panel {
     shown: RefCell<Vec<Item>>,
     grid: Rc<Grid>,
     grid_empty: gtk::Label,
+    groups: Vec<(&'static str, gtk::Button)>,
     emojis: OnceCell<&'static [Emoji]>,
     store: Rc<RefCell<Store>>,
     clip: OnceCell<Rc<Clip>>,
@@ -106,6 +121,30 @@ fn with_empty(child: &gtk::ScrolledWindow) -> (gtk::Overlay, gtk::Label) {
     (o, l)
 }
 
+/// The strip along the bottom of a page.
+fn foot() -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    b.style_context().add_class("foot");
+    b
+}
+
+fn page(body: &gtk::Overlay, foot: &gtk::Box, side: i32) -> gtk::Box {
+    let p = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    body.set_margin_start(side);
+    body.set_margin_end(side);
+    p.pack_start(body, true, true, 0);
+    p.pack_start(&gtk::Separator::new(gtk::Orientation::Horizontal), false, false, 0);
+    p.pack_start(foot, false, false, 0);
+    p
+}
+
+/// The little picture in front of a copied text.
+fn kind(text: &str) -> &'static str {
+    let t = text.trim();
+    let link = ["http://", "https://", "www."].iter().any(|p| t.starts_with(p));
+    if link && !t.contains(char::is_whitespace) { "insert-link-symbolic" } else { "text-x-generic-symbolic" }
+}
+
 fn say(l: &gtk::Label, text: Option<&str>) {
     l.set_text(text.unwrap_or_default());
     l.set_visible(text.is_some());
@@ -129,9 +168,14 @@ impl Panel {
             win.set_skip_pager_hint(true);
             win.set_type_hint(gdk::WindowTypeHint::Dialog);
 
-            let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
             panel.style_context().add_class("panel");
-            panel.set_size_request(WIDTH, HEIGHT);
+            panel.set_size_request(WIDTH + 2 * SHADOW, HEIGHT + 2 * SHADOW);
+            // the shadow lets clicks through
+            win.connect_realize(|w| {
+                let r = cairo::RectangleInt::new(SHADOW, SHADOW, WIDTH, HEIGHT);
+                w.input_shape_combine_region(Some(&cairo::Region::create_rectangle(&r)));
+            });
 
             let tabs_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
             tabs_box.style_context().add_class("tabs");
@@ -162,6 +206,8 @@ impl Panel {
                 panel.pack_start(c, false, false, 0);
             }
             tabs_box.set_margin_top(12);
+            entry.set_margin_top(8);
+            entry.set_margin_bottom(6);
 
             // --- Clipboard page
             let list = gtk::ListBox::new();
@@ -176,7 +222,7 @@ impl Panel {
             scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
             scroll.add(&list);
             let (list_over, list_empty) = with_empty(&scroll);
-            let clear = gtk::Button::with_label("Clear all");
+            let clear = gtk::Button::with_label("Clear All");
             clear.set_can_focus(false);
             clear.set_halign(gtk::Align::End);
             let w = weak.clone();
@@ -186,11 +232,9 @@ impl Panel {
                     p.refill();
                 }
             });
-            let clip_page = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            clip_page.set_margin_start(12);
-            clip_page.set_margin_end(12);
-            clip_page.pack_start(&list_over, true, true, 0);
-            clip_page.pack_start(&clear, false, false, 0);
+            let clear_foot = foot();
+            clear_foot.pack_end(&clear, false, false, 0);
+            let clip_page = page(&list_over, &clear_foot, 6);
 
             // --- Emoji page
             let w = weak.clone();
@@ -200,11 +244,11 @@ impl Panel {
                 }
             });
             let (grid_over, grid_empty) = with_empty(&grid.scroll);
-            let groups = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            groups.style_context().add_class("groups");
+            let groups = foot();
             groups.set_homogeneous(true);
-            for (icon, title) in std::iter::once(("🕘", RECENT)).chain(emoji::GROUPS.iter().map(|g| (g.2, g.1))) {
-                let b = gtk::Button::with_label(icon);
+            let mut group_buttons = Vec::new();
+            for (icon, title) in std::iter::once(("emoji-recent", RECENT)).chain(emoji::GROUPS.iter().map(|g| (g.2, g.1))) {
+                let b = gtk::Button::from_icon_name(Some(&format!("{icon}-symbolic")), gtk::IconSize::Menu);
                 b.set_can_focus(false);
                 b.set_tooltip_text(Some(title));
                 let w = weak.clone();
@@ -215,17 +259,20 @@ impl Panel {
                     }
                 });
                 groups.pack_start(&b, true, true, 0);
+                group_buttons.push((title, b));
             }
-            let emoji_page = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            emoji_page.set_margin_start(13);
-            emoji_page.set_margin_end(13);
-            emoji_page.pack_start(&grid_over, true, true, 0);
-            emoji_page.pack_start(&groups, false, false, 0);
+            // the category in view is blue
+            let w = weak.clone();
+            grid.scroll.vadjustment().connect_value_changed(move |_| {
+                if let Some(p) = w.upgrade() {
+                    p.mark_group();
+                }
+            });
+            let emoji_page = page(&grid_over, &groups, 13);
 
             let stack = gtk::Stack::new();
             stack.add_named(&clip_page, "clip");
             stack.add_named(&emoji_page, "emoji");
-            stack.set_margin_bottom(8);
             panel.pack_start(&stack, true, true, 0);
             win.add(&panel);
             panel.show_all();
@@ -258,7 +305,7 @@ impl Panel {
             });
 
             Panel {
-                win, entry, stack, tabs: [clip_tab, emoji_tab], list, list_empty,
+                win, entry, stack, tabs: [clip_tab, emoji_tab], list, list_empty, groups: group_buttons,
                 shown: RefCell::default(), grid, grid_empty, emojis: OnceCell::new(), store,
                 clip: OnceCell::new(), from: Cell::new(None), hidden_at: Cell::new(None),
             }
@@ -309,7 +356,16 @@ impl Panel {
                 self.grid.select(Some(0));
             }
         }
+        self.mark_group();
         say(&self.grid_empty, self.grid.is_empty().then_some("No emoji found"));
+    }
+
+    fn mark_group(&self) {
+        let now = self.grid.section_in_view();
+        for (title, b) in &self.groups {
+            let c = b.style_context();
+            if now.as_deref() == Some(*title) { c.add_class("here") } else { c.remove_class("here") }
+        }
     }
 
     fn fill_list(&self) {
@@ -338,16 +394,19 @@ impl Panel {
     }
 
     fn card(&self, item: &Item) -> gtk::Box {
-        let card = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        card.style_context().add_class("card");
+        let card = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+        card.style_context().add_class("item");
         let body: gtk::Widget = match item {
             Item::Text(t) => {
-                // enough for three lines
-                let short: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty()).take(3).collect();
+                let i = gtk::Image::from_icon_name(Some(kind(t)), gtk::IconSize::Menu);
+                i.style_context().add_class("kind");
+                card.pack_start(&i, false, false, 0);
+                // enough for two lines
+                let short: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty()).take(2).collect();
                 let short: String = short.join("\n").trim().chars().take(300).collect();
                 let l = label(&short);
                 l.set_xalign(0.0);
-                l.set_lines(3);
+                l.set_lines(2);
                 l.set_line_wrap(true);
                 l.set_line_wrap_mode(pango::WrapMode::WordChar);
                 l.set_ellipsize(pango::EllipsizeMode::End);
@@ -356,7 +415,7 @@ impl Panel {
             }
             Item::Image(p) => {
                 let pic = gdk::gdk_pixbuf::Pixbuf::from_file(p).ok().and_then(|p| {
-                    let k = (280.0 / p.width() as f64).min(90.0 / p.height() as f64).min(1.0);
+                    let k = (250.0 / p.width() as f64).min(72.0 / p.height() as f64).min(1.0);
                     let size = |n: i32| ((n as f64 * k) as i32).max(1);
                     p.scale_simple(size(p.width()), size(p.height()), gdk::gdk_pixbuf::InterpType::Bilinear)
                 });
@@ -366,7 +425,7 @@ impl Panel {
             }
         };
         card.pack_start(&body, true, true, 0);
-        let x = gtk::Button::with_label("✕");
+        let x = gtk::Button::from_icon_name(Some("window-close-symbolic"), gtk::IconSize::Menu);
         x.set_can_focus(false);
         x.set_valign(gtk::Align::Center);
         x.set_tooltip_text(Some("Remove"));
@@ -476,7 +535,7 @@ impl Panel {
         let Some((_, x, y)) = d.default_seat().and_then(|s| s.pointer()).map(|p| p.position()) else { return };
         let Some(area) = d.monitor_at_point(x, y).map(|m| m.workarea()) else { return };
         let fit = |at: i32, start: i32, len: i32, size: i32| at.min(start + len - size - 8).max(start + 8);
-        self.win.move_(fit(x, area.x(), area.width(), WIDTH), fit(y, area.y(), area.height(), HEIGHT));
+        self.win.move_(fit(x, area.x(), area.width(), WIDTH) - SHADOW, fit(y, area.y(), area.height(), HEIGHT) - SHADOW);
     }
 
     fn take_focus(self: &Rc<Self>, tries: u32) {

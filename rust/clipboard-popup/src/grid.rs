@@ -11,7 +11,7 @@ use gtk::{cairo, gdk};
 use crate::emoji::Emoji;
 
 pub const COLS: usize = 8;
-const CELL: i32 = 42;
+const CELL: i32 = 38;
 const TITLE: i32 = 28;
 
 struct Section {
@@ -110,6 +110,12 @@ impl Grid {
         }
     }
 
+    /// The category at the top of what shows.
+    pub fn section_in_view(&self) -> Option<String> {
+        let y = self.scroll.vadjustment().value() as i32;
+        self.sections.borrow().iter().rev().find(|s| s.y <= y + TITLE).map(|s| s.title.clone())
+    }
+
     fn get(&self, i: usize) -> Option<&'static Emoji> {
         let s = self.sections.borrow();
         let s = s.iter().rev().find(|s| s.first <= i)?;
@@ -192,10 +198,10 @@ impl Grid {
             if s.y as f64 > bottom {
                 break;
             }
-            layout.set_font_description(Some(&pango::FontDescription::from_string("Bold 9")));
+            layout.set_font_description(Some(&pango::FontDescription::from_string("Bold 8")));
             layout.set_text(&s.title);
-            cr.set_source_rgba(ink, ink, ink, 0.6);
-            cr.move_to(8.0, (s.y + 8) as f64);
+            cr.set_source_rgba(ink, ink, ink, 0.5);
+            cr.move_to(5.0, (s.y + 8) as f64);
             pangocairo::functions::show_layout(cr, &layout);
             for (n, e) in s.items.iter().enumerate() {
                 let x = ((n % COLS) as i32 * CELL) as f64;
@@ -204,7 +210,7 @@ impl Grid {
                     continue;
                 }
                 if self.selected.get() == Some(s.first + n) {
-                    let (r, c) = (9.0, CELL as f64);
+                    let (r, c) = (7.0, CELL as f64);
                     let pi = std::f64::consts::PI;
                     cr.new_sub_path();
                     cr.arc(x + c - r - 1.0, y + r + 1.0, r, -pi / 2.0, 0.0);
@@ -212,7 +218,7 @@ impl Grid {
                     cr.arc(x + r + 1.0, y + c - r - 1.0, r, pi / 2.0, pi);
                     cr.arc(x + r + 1.0, y + r + 1.0, r, pi, pi * 1.5);
                     cr.close_path();
-                    cr.set_source_rgba(ink, ink, ink, 0.16);
+                    cr.set_source_rgba(ink, ink, ink, 0.13);
                     let _ = cr.fill();
                 }
                 self.paint(cr, &layout, e.text, x, y);
@@ -228,7 +234,7 @@ impl Grid {
             let Ok(pic) = cairo::ImageSurface::create(cairo::Format::ARgb32, CELL * scale, CELL * scale) else { return };
             pic.set_device_scale(scale as f64, scale as f64);
             if let Ok(c) = cairo::Context::new(&pic) {
-                layout.set_font_description(Some(&pango::FontDescription::from_string("19")));
+                layout.set_font_description(Some(&crate::emoji::font(17)));
                 layout.set_text(e);
                 let (w, h) = layout.pixel_size();
                 let ink = if bobw::theme::is_dark() { 1.0 } else { 0.1 };

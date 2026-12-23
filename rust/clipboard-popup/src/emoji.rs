@@ -13,16 +13,17 @@ pub struct Emoji {
 
 const OTHER: usize = 100;
 
+/// (category, title, icon)
 pub const GROUPS: [(Group, &str, &str); 9] = [
-    (Group::SmileysAndEmotion, "Smileys", "😀"),
-    (Group::PeopleAndBody, "People", "👋"),
-    (Group::AnimalsAndNature, "Animals & Nature", "🐻"),
-    (Group::FoodAndDrink, "Food & Drink", "🍔"),
-    (Group::Activities, "Activities", "⚽"),
-    (Group::TravelAndPlaces, "Travel & Places", "🚗"),
-    (Group::Objects, "Objects", "💡"),
-    (Group::Symbols, "Symbols", "🔣"),
-    (Group::Flags, "Flags", "🏁"),
+    (Group::SmileysAndEmotion, "Smileys", "face-smile"),
+    (Group::PeopleAndBody, "People", "avatar-default"),
+    (Group::AnimalsAndNature, "Animals & Nature", "emoji-nature"),
+    (Group::FoodAndDrink, "Food & Drink", "emoji-food"),
+    (Group::Activities, "Activities", "emoji-activities"),
+    (Group::TravelAndPlaces, "Travel & Places", "emoji-travel"),
+    (Group::Objects, "Objects", "emoji-objects"),
+    (Group::Symbols, "Symbols", "emoji-symbols"),
+    (Group::Flags, "Flags", "emoji-flags"),
 ];
 
 /// Everyday words that are in neither an emoji's name nor its shortcodes.
@@ -92,10 +93,16 @@ fn place(list: &str, e: &str) -> Option<usize> {
     found.map(|(i, _)| list[..i].chars().count())
 }
 
+/// Google's emojis when they are installed: rounded and without outlines, the nearest to
+/// Apple's. Otherwise whatever emoji font there is.
+pub fn font(size: i32) -> pango::FontDescription {
+    pango::FontDescription::from_string(&format!("Noto Color Emoji, emoji {size}"))
+}
+
 /// Every emoji `ctx`'s fonts can draw as one picture.
 pub fn load(ctx: &pango::Context) -> Vec<Emoji> {
     let layout = pango::Layout::new(ctx);
-    layout.set_font_description(Some(&pango::FontDescription::from_string("20")));
+    layout.set_font_description(Some(&font(20)));
     let width = |s: &str| {
         layout.set_text(s);
         layout.pixel_size().0
