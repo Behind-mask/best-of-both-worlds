@@ -52,12 +52,13 @@ fetch_source() {
 install_packages() {
   say "Installing packages (your password may be asked)"
   local pkgs=(xfce4-docklike-plugin xfce4-appmenu-plugin appmenu-gtk3-module appmenu-registrar
-    xfce4-windowck-plugin xfce4-clipman xfce4-datetime-plugin xfce4-power-manager-plugins
+    xfce4-windowck-plugin xfce4-datetime-plugin xfce4-power-manager-plugins
     xfce4-screenshooter blueman network-manager-gnome python3-gi python3-gi-cairo python3-cairo
     python3-pil gir1.2-gtk-3.0 gir1.2-wnck-3.0 gir1.2-nm-1.0 libinput10 acl x11-utils
     pulseaudio-utils sound-theme-freedesktop curl light-locker gir1.2-lightdm-1
     pipewire-audio   # sound through PipeWire (replaces PulseAudio): earbuds keep a good mic and sound
     gnome-software gnome-software-plugin-flatpak flatpak   # the app store
+    fonts-noto-color-emoji   # emojis for the Super+V panel
     onboard iio-sensor-proxy at-spi2-core x11-xserver-utils   # touch keyboard, screen rotation
     libxi6 libxfixes3 libxtst6 libxrandr2)                     # touchscreen gestures
   [ -n "$(find /usr/lib -name libwhiskermenu.so -print -quit 2>/dev/null)" ] ||
@@ -127,14 +128,10 @@ install_dock() {
   fi
 }
 
-build_gtk_addons() {  # small add-ons: clipboard card look, menu Uninstall option, terminal keys
+build_gtk_addons() {  # small add-ons: menu Uninstall option, terminal keys
   if [ -z "$SKIP_SYSTEM" ] && ! pkg-config --exists gtk+-3.0 2>/dev/null; then
     sudo apt-get install -y gcc pkgconf libgtk-3-dev >/dev/null || true
   fi
-  # shellcheck disable=SC2046
-  gcc -shared -fPIC -O2 -o "$STATE/clipman-style.so" "$SRC/clipman/clipman-style.c" \
-      $(pkg-config --cflags --libs gtk+-3.0 2>/dev/null) 2>/dev/null ||
-    warn "could not build the clipboard style; the clipboard keeps its plain look"
   # "Uninstall…" in the right-click menu of apps in the menu (see menu-uninstall/).
   # shellcheck disable=SC2046
   gcc -shared -fPIC -O2 -o "$STATE/menu-uninstall.so" "$SRC/menu-uninstall/menu-uninstall.c" \
@@ -151,7 +148,7 @@ RUST_HELPERS=(cc-tray volume-hud blueman-tray-blocker mac-notify control-center 
               desktop-widgets touch-gestures topbar-push
               topbar-buttons-filter fullscreen-edges teams-fix touch-to-laptop auto-rotate
               power-key-watch dock-preview-center alt-f4 immersive-toggle mac-power
-              dock-recents system-settings app-uninstall touch-text-boxes)
+              dock-recents system-settings app-uninstall touch-text-boxes clipboard-popup)
 
 # Runs before anything of the user's is changed: without these programs there is no desktop to install.
 build_rust() {
@@ -186,6 +183,7 @@ install_rust() {
     cp "$WORK/rust-bin/$h" "$HOME/.local/bin/$h.new" && mv -f "$HOME/.local/bin/$h.new" "$HOME/.local/bin/$h" ||
       die "could not install $h"
   done
+  rm -f "$HOME/.local/bin/clipman-start" "$STATE/clipman-style.so"   # Super+V used to be Clipman
   # Python files of older versions; nothing runs them any more
   local d="$HOME/.local/share"
   rm -rf "$STATE/python" "$d/mac-gestures/__pycache__" "$d/touch-gestures/__pycache__" "$d/bobw-settings/pages/__pycache__"

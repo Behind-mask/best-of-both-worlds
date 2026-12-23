@@ -274,18 +274,6 @@
       </property>
     </property>
     <property name="plugin-23" type="string" value="docklike"/>
-    <property name="clipman" type="empty">
-      <property name="settings" type="empty">
-        <property name="max-texts-in-history" type="int" value="20"/>
-        <property name="save-on-quit" type="bool" value="true"/>
-        <property name="add-primary-clipboard" type="bool" value="false"/>
-        <property name="history-ignore-primary-clipboard" type="bool" value="true"/>
-      </property>
-      <property name="tweaks" type="empty">
-        <property name="popup-at-pointer" type="bool" value="true"/>
-        <property name="paste-on-activate" type="int" value="1"/>
-      </property>
-    </property>
     <property name="plugin-25" type="string" value="launcher">
       <property name="items" type="array">
         <value type="string" value="control-center.desktop"/>
