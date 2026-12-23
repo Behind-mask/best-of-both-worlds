@@ -213,8 +213,7 @@ Always-running processes first, biggest saving first:
     `rust/touch-text-boxes`, the standard library only. Step 10 is complete.)*
 
 11. `clipboard-popup` *(done: `rust/clipboard-popup`, GTK 3. Not a port: it replaces Clipman, its
-    add-on and `clipman-start` with one program, and adds emojis. The shell `clipboard-popup` and
-    `clipman-start` are what runs when the Rust programs aren't built.)*
+    add-on and `clipman-start` with one program, and adds emojis.)*
 
 Stays as shell: `volume-key`, `cc-open`, `menu-popup`,
 `mac-lock`, `win-key`, `default-apps`, `network-settings`, `wallpaper-settings`,
