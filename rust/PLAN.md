@@ -11,7 +11,11 @@ Rule for the whole move: **the user sees no difference**. Same command names in
 `~/.config`, same autostart entries and `*-undo` scripts. A Python script is deleted only once
 its Rust replacement does everything it did; until then both kinds run side by side.
 
-## What is there now
+**The move is finished and the Python versions are deleted** (they are in the git history, up to
+commit 3897a69). The table below is how things were before it. Still Python, on purpose:
+`lite-updates`, `lite-update-tray-autohide` and `onboard-keys`, which run other projects' Python code.
+
+## What was there before
 
 Sizes are lines. "Runs" says whether it stays running (R), is hosted inside `cc-tray` (H), or
 runs once per key press / click (1).
@@ -186,7 +190,7 @@ Always-running processes first, biggest saving first:
    filling the screen through libwnck), the touch keyboard's auto-show and button, and swipe
    typing on Onboard with its word list. *(done: `rust/bobw/src/touch/`, `rust/touch-gestures`.
    `onboard-keys` stays Python: it runs Onboard's own layout code, once per keyboard size.
-   `tablet.py` stays for `touch-gestures-undo`, which uses it to put the settings back.)*
+   `touch-gestures-undo` runs `touch-gestures --put-back` to put the settings back.)*
 8. `topbar-push`, `topbar-buttons-filter`, `fullscreen-edges`, `teams-fix` (pure X11, small,
    good x11rb exercises; can be done in parallel). *(`topbar-push` done: `rust/topbar-push`, a
    program of its own on x11rb with no toolkit, so it stays tiny. `topbar-buttons-filter`,
@@ -217,26 +221,21 @@ Stays as shell: `volume-key`, `cc-open`, `menu-popup`,
 `portal-display-fix`, `theme-toggle` and all `*-undo` scripts. They are a few lines, start in a
 millisecond under `sh`, and mostly edit files or run one command. `lite-updates` and
 `lite-update-tray-autohide` wrap the distro's own Python program and stay Python.
-The greeter (`greeter/greeter.py`) is outside `home/.local/bin`; it moved last, after step 10:
+The greeter (`greeter/greeter.py`, deleted since) is outside `home/.local/bin`; it moved last, after step 10:
 `rust/bobw-greeter`, GTK 3 as before, with LightDM's library loaded at run time.
-`greeter/setup.sh` installs it next to `greeter.py`, and the session wrapper tests the Rust one
-first, then the Python one, then falls back to `lightdm-gtk-greeter`.
+`greeter/setup.sh` installs it, and the session wrapper tests it first and falls back to
+`lightdm-gtk-greeter`.
 
 ## Installer
 
-`install.sh` gets a `build_rust` step after the C add-ons:
+`install.sh` builds the helpers (`build_rust`) before it changes anything of the user's:
 
-- If `cargo` is missing it asks ("Install the Rust compiler (cargo, rustc) to build the faster
-  helpers?") and installs Ubuntu's `cargo rustc` packages with apt, like its other package
-  steps; GTK headers come from `libgtk-3-dev`, already installed for the C add-ons.
-- `cargo build --release --locked` in `rust/` (the log is kept in `~/.local/share/bobw/rust-build.log` when it fails).
-- On success, for each ported helper: the Python original is moved to
-  `~/.local/share/bobw/python/<name>` (kept for reference; until step 6 the side-by-side host ran from there) and the
-  binary is copied to `~/.local/bin/<name>`. `files.list` already lists `.local/bin/<name>`, so
-  `uninstall.sh` removes the binary and puts the user's old file back as before; the Python
-  copies go with `~/.local/share/bobw`.
-- On failure it warns and keeps the Python scripts. Nothing else changes.
-- `--no-rust` (or `BOBW_SKIP_RUST=1`) skips the step and keeps the Python helpers.
+- If `cargo` is missing it asks, then installs Ubuntu's `cargo rustc` packages with apt.
+- `cargo build --release --locked` in `rust/`. If Rust is refused or the build fails, the installer
+  stops there (the log is kept in `~/.local/share/bobw/rust-build.log`).
+- `install_rust` lists each program in `files.list` (backing up a file of yours with that name, so
+  `uninstall.sh` puts it back), copies it to `~/.local/bin/<name>`, and removes the Python files
+  older versions installed. `greeter/setup.sh` gets the login screen program as its second argument.
 
 ## Measurements
 
@@ -483,7 +482,7 @@ Behaviour checked against the Python one:
   (Onboard still lit the keys just typed when Python looked).
 
 `onboard-keys` stays Python: it is Onboard's own layout code, run once per keyboard size.
-`tablet.py` stays installed for `touch-gestures-undo`, which uses it to put the settings back.
+`touch-gestures-undo` runs `touch-gestures --put-back` to put the settings back.
 
 ### After step 8: topbar-push
 
@@ -831,8 +830,7 @@ Wallpaper, Default Apps) built in. Network loads NetworkManager's `libnm.so.0` w
 Python's `NM` module did, so names, speeds and hardware text are libnm's own. Wallpaper keeps
 the same thumbnail cache (`~/.cache/wallpaper-settings`, same file names) and loads pictures in
 a thread. The "this page could not load" page was not ported: built-in pages cannot fail to
-import. The Python pages stay in `home/.local/share/bobw-settings/pages/` for the Python
-`system-settings`, which is used if the Rust build fails.
+import.
 
 Checked against the Python one side by side on two test displays (each with its own home, fake
 `xfconf-query`, `nmcli`, `nm-connection-editor` and `flatpak`, and `/var/lib/bobw-greeter`

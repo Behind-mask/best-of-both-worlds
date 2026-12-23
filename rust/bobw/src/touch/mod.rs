@@ -532,6 +532,11 @@ impl Main {
 }
 
 pub fn run() -> i32 {
+    // for touch-gestures-undo: tablet mode's settings back, if a stopped run left them
+    if std::env::args().skip(1).any(|a| a == "--put-back") {
+        tablet::put_back_settings();
+        return 0;
+    }
     if std::env::args().skip(1).any(|a| a == "--log") {
         LOGGING.store(true, Ordering::Relaxed);
     }

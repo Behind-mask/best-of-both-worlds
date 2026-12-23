@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs the macOS-style login and lock screen. Run with sudo:
-#   sudo sh setup.sh [wallpaper.jpg]
+#   sudo sh setup.sh [wallpaper.jpg] [bobw-greeter program]
+# The program is built with: cargo build --release --locked --manifest-path rust/Cargo.toml
 # It is used from the next time the login screen starts (log out, restart or lock).
 # Undo:  sudo sh /usr/share/bobw-greeter/undo.sh
 # If the login screen ever fails: press Ctrl+Alt+F2, log in with your name and password, then run
@@ -10,6 +11,8 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 DEST=/usr/share/bobw-greeter
 WALL=${1:-}
+BIN=${2:-$HERE/../rust/target/release/bobw-greeter}
+[ -x "$BIN" ] || { echo "The login screen program is not built yet ($BIN is missing)."; exit 1; }
 USER_HOME=$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)
 
 if ! command -v light-locker >/dev/null; then
@@ -18,14 +21,9 @@ if ! command -v light-locker >/dev/null; then
 fi
 
 mkdir -p "$DEST"
-install -m 755 "$HERE/greeter.py" "$HERE/bobw-greeter-session" "$DEST/"
-# The Rust login screen, when the installer built it (greeter.py stays as its fallback).
-RUST_BIN="$HERE/../rust/target/release/bobw-greeter"
-if [ -x "$RUST_BIN" ]; then
-  install -m 755 "$RUST_BIN" "$DEST/bobw-greeter"
-else
-  rm -f "$DEST/bobw-greeter"
-fi
+install -m 755 "$BIN" "$DEST/bobw-greeter"
+install -m 755 "$HERE/bobw-greeter-session" "$DEST/"
+rm -f "$DEST/greeter.py"   # the Python login screen of older versions
 install -m 644 "$HERE/undo.sh" "$DEST/"
 if [ -n "$WALL" ] && [ -f "$WALL" ]; then
   install -m 644 "$WALL" "$DEST/wallpaper.jpg"

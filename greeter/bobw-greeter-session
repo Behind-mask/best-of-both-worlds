@@ -3,11 +3,9 @@
 # start, the standard Linux Lite login screen (lightdm-gtk-greeter) is used.
 # Turn it off without uninstalling:  sudo touch /etc/lightdm/bobw-greeter.disable
 #
-# The screen is the Rust program bobw-greeter when it was installed, else greeter.py.
-# Each has a start-up self test (--check); a failed Rust one falls back to the Python one,
-# a failed Python one to lightdm-gtk-greeter. A test runs only when something it depends on
-# changed (the greeter, GTK, LightDM, Python or the wallpaper files); a passed test is
-# remembered in the login screen's own cache folder.
+# The screen is the program bobw-greeter (rust/bobw-greeter). It has a start-up self test
+# (--check), run only when something it depends on changed (the greeter, GTK, LightDM or the
+# wallpaper files); a passed test is remembered in the login screen's own cache folder.
 DIR=$(dirname "$(readlink -f "$0")")
 if [ -d /usr/share/icons/WhiteSur-cursors ]; then
   export XCURSOR_THEME=WhiteSur-cursors XCURSOR_SIZE=24
@@ -28,12 +26,7 @@ passed() {   # KEY COMMAND...: the stamp says so, or the self test passes now
 if [ -x "$DIR/bobw-greeter" ]; then
   KEY="rust $(key "$DIR/bobw-greeter" "$LIB/libgtk-3.so.0" "$LIB/liblightdm-gobject-1.so.0")"
   passed "$KEY" "$DIR/bobw-greeter" && exec "$DIR/bobw-greeter"
-  echo "bobw-greeter: the Rust login screen failed its self test; trying greeter.py" >&2
 fi
-KEY=$(key "$DIR/greeter.py" "$(readlink -f /usr/bin/python3)" \
-        "$LIB/libgtk-3.so.0" "$LIB/girepository-1.0/Gtk-3.0.typelib" \
-        "$LIB/girepository-1.0/LightDM-1.typelib" /usr/lib/python3/dist-packages/gi/__init__.py)
-passed "$KEY" python3 -I "$DIR/greeter.py" && exec python3 -I "$DIR/greeter.py"
 rm -f "$STAMP" 2>/dev/null
 echo "bobw-greeter: using lightdm-gtk-greeter instead" >&2
 exec /usr/sbin/lightdm-gtk-greeter
