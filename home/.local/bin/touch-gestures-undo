@@ -7,9 +7,7 @@ pkill -u "$(id -u)" -f '/\.local/bin/touch-gestures$'    # shows the pointer aga
 sleep 1
 # tablet mode's bigger text and bars, if it could not put them back itself
 if [ -f "$HOME/.cache/bobw/tablet-saved.json" ]; then
-  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import tablet
-tablet.Tablet.put_back_settings(type("T", (), {"log": staticmethod(print)})())' \
-    "$HOME/.local/share/touch-gestures"
+  "$HOME/.local/bin/touch-gestures" --put-back
 fi
 pkill -u "$(id -u)" -f '/\.local/bin/auto-rotate$'
 pkill -u "$(id -u)" -x onboard

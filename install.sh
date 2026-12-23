@@ -4,7 +4,6 @@
 # Your current settings are backed up first. Undo: bash ~/.local/share/bobw/uninstall.sh
 #
 # Options: --yes (don't ask)  --no-dock-patch (keep the stock dock plugin)
-#          --no-rust (keep the Python helpers; don't build the Rust ones)
 
 REPO=Behind-mask/best-of-both-worlds
 GTK_SHA=d5782652d412137e26fb8ff55b55a5572e4c6995
@@ -147,48 +146,53 @@ build_gtk_addons() {  # small add-ons: clipboard card look, menu Uninstall optio
     warn "could not build the terminal's Ctrl+C / Ctrl+V; it keeps Ctrl+Shift+C / V"
 }
 
-# The helpers that are already in Rust (see rust/PLAN.md), built into $WORK/rust-bin.
+# The helpers written in Rust (see rust/PLAN.md), built into $WORK/rust-bin.
 RUST_HELPERS=(cc-tray volume-hud blueman-tray-blocker mac-notify control-center mac-gestures
               desktop-widgets touch-gestures topbar-push
               topbar-buttons-filter fullscreen-edges teams-fix touch-to-laptop auto-rotate
               power-key-watch dock-preview-center alt-f4 immersive-toggle mac-power
               dock-recents system-settings app-uninstall touch-text-boxes)
 
+# Runs before anything of the user's is changed: without these programs there is no desktop to install.
 build_rust() {
-  [ -f "$SRC/rust/Cargo.toml" ] || return 1
   if ! command -v cargo >/dev/null; then
-    [ -n "$SKIP_SYSTEM" ] && return 1
-    ask "Install the Rust compiler (Ubuntu's cargo and rustc) to build the faster helpers?" || {
-      warn "keeping the Python helpers"; return 1; }
-    sudo apt-get install -y cargo rustc || { warn "could not install Rust; keeping the Python helpers"; return 1; }
+    [ -n "$SKIP_SYSTEM" ] && die "cargo (the Rust compiler) is missing"
+    ask "Install the Rust compiler (Ubuntu's cargo and rustc)? It is needed to build the helpers." ||
+      die "the helpers can't be built without Rust; your settings were not changed"
+    sudo apt-get install -y cargo rustc || die "could not install Rust; your settings were not changed"
   fi
   if [ -z "$SKIP_SYSTEM" ] && ! pkg-config --exists gtk+-3.0 2>/dev/null; then
     sudo apt-get install -y gcc pkgconf libgtk-3-dev >/dev/null || true
   fi
-  say "Building the Rust helpers (the first time takes a few minutes)"
+  say "Building the helpers (the first time takes a few minutes)"
   local h
-  if CARGO_TARGET_DIR="$WORK/rust-target" cargo build --release --locked \
-       --manifest-path "$SRC/rust/Cargo.toml" >"$WORK/rust-build.log" 2>&1; then
-    mkdir -p "$WORK/rust-bin"
-    for h in "${RUST_HELPERS[@]}"; do cp "$WORK/rust-target/release/$h" "$WORK/rust-bin/" || return 1; done
-  else
+  if ! CARGO_TARGET_DIR="$WORK/rust-target" cargo build --release --locked \
+         --manifest-path "$SRC/rust/Cargo.toml" >"$WORK/rust-build.log" 2>&1; then
     cp "$WORK/rust-build.log" "$STATE/" 2>/dev/null
-    warn "the Rust helpers did not build (log: $STATE/rust-build.log); keeping the Python ones"
-    return 1
+    die "the helpers did not build (log: $STATE/rust-build.log); your settings were not changed"
   fi
+  mkdir -p "$WORK/rust-bin"
+  for h in "${RUST_HELPERS[@]}" bobw-greeter; do
+    cp "$WORK/rust-target/release/$h" "$WORK/rust-bin/" || die "$h was not built; your settings were not changed"
+  done
 }
 
-# Put the Rust helpers in place of the Python ones of the same name. The Python ones are kept
-# in $STATE/python, for reference: nothing runs them any more.
 install_rust() {
   local h
-  rm -rf "$STATE/python"
-  [ -d "$WORK/rust-bin" ] || return 0
-  mkdir -p "$STATE/python"
+  mkdir -p "$HOME/.local/bin"
   for h in "${RUST_HELPERS[@]}"; do
-    [ -f "$HOME/.local/bin/$h" ] && mv "$HOME/.local/bin/$h" "$STATE/python/$h"
-    cp "$WORK/rust-bin/$h" "$HOME/.local/bin/$h.new" && mv -f "$HOME/.local/bin/$h.new" "$HOME/.local/bin/$h"
+    remember ".local/bin/$h"
+    # swapped in with mv: the old one may be running
+    cp "$WORK/rust-bin/$h" "$HOME/.local/bin/$h.new" && mv -f "$HOME/.local/bin/$h.new" "$HOME/.local/bin/$h" ||
+      die "could not install $h"
   done
+  # Python files of older versions; nothing runs them any more
+  local d="$HOME/.local/share"
+  rm -rf "$STATE/python" "$d/mac-gestures/__pycache__" "$d/touch-gestures/__pycache__" "$d/bobw-settings/pages/__pycache__"
+  rm -f "$d"/mac-gestures/{overview,snap}.py "$d"/touch-gestures/{swipe,tablet}.py \
+        "$d"/bobw-settings/pages/{default_apps,network,wallpaper}.py
+  rmdir "$d/bobw-settings/pages" "$d/bobw-settings" 2>/dev/null
+  return 0
 }
 
 # The pill at the top of the screen (music, timers, volume, meetings) is its own app now,
@@ -402,13 +406,11 @@ EOF
 }
 
 main() {
-  ASSUME_YES= DOCK=1 RUST=1
-  [ -n "${BOBW_SKIP_RUST:-}" ] && RUST=
+  ASSUME_YES= DOCK=1
   for a in "$@"; do
     case $a in
       --yes) ASSUME_YES=1 ;;
       --no-dock-patch) DOCK= ;;
-      --no-rust) RUST= ;;
       *) die "unknown option $a" ;;
     esac
   done
@@ -421,8 +423,9 @@ main() {
   WORK=$(mktemp -d) && trap 'rm -rf "$WORK"' EXIT
   mkdir -p "$STATE"
   fetch_source
+  [ -z "$SKIP_SYSTEM" ] && install_packages
+  build_rust
   if [ -z "$SKIP_SYSTEM" ]; then
-    install_packages
     # Each setting's value from before the first install, for uninstall. Settings added
     # in later versions are saved when this runs again to update.
     touch "$STATE/gsettings.old"
@@ -451,7 +454,6 @@ main() {
   install_themes
   [ -n "$DOCK" ] && [ -z "$SKIP_SYSTEM" ] && install_dock
   build_gtk_addons
-  [ -n "$RUST" ] && build_rust
   install_files
   install_rust
   install_pill
@@ -460,7 +462,8 @@ main() {
     say "Allowing gestures to read the touchpad"
     sudo sh "$HOME/.local/share/mac-gestures/setup.sh" || warn "gesture setup failed"
     say "Installing the macOS-style login and lock screen"
-    sudo sh "$SRC/greeter/setup.sh" "$HOME/.local/share/backgrounds/best-of-both-worlds.jpg" ||
+    sudo sh "$SRC/greeter/setup.sh" "$HOME/.local/share/backgrounds/best-of-both-worlds.jpg" \
+         "$WORK/rust-bin/bobw-greeter" ||
       warn "login screen setup failed; the standard one stays"
   fi
   say "Done. Save your work, then log out and log back in."

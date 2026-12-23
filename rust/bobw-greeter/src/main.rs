@@ -8,7 +8,8 @@
 //!   bobw-greeter --preview [lock|login] [--fullscreen]
 //!                             show it in a normal window with a pretend LightDM
 //!
-//! A port of greeter/greeter.py, which stays next to it as the fallback.
+//! A port of the Python greeter.py this project had before. If it cannot start, the
+//! wrapper (greeter/bobw-greeter-session) uses the standard lightdm-gtk-greeter.
 
 mod draw;
 mod ldm;

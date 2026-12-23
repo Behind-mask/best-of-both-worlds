@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Prints where Onboard puts its keys in a keyboard window of the given size, as JSON
 lines [id, label, x, y, w, h], using Onboard's own layout code (letter layer only).
-Used by swipe.py, which checks the result against the keyboard on the screen.
+Used by touch-gestures (rust/bobw/src/touch/swipe.rs), which checks the result against the keyboard on the screen.
 
   onboard-keys WIDTH HEIGHT
 """

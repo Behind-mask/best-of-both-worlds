@@ -11,7 +11,7 @@
 //!
 //! Unfolding puts everything back: the windows it maximized go back to their own size, and
 //! the DPI and bar sizes are what they were. The old values are written to SAVED first
-//! (the same file and format as the Python tablet.py, which touch-gestures-undo still uses),
+//! (the same file and format as the Python version had),
 //! so if touch-gestures stops while folded they are put back the next time it starts.
 
 use std::cell::RefCell;
