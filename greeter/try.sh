@@ -5,11 +5,13 @@
 # only proves that logging in works: it starts a tiny test session, not a second desktop.
 # Nothing on the system is changed; no password for sudo is needed.
 HERE=$(cd "$(dirname "$0")" && pwd)
+BIN="$HERE/../rust/target/release/bobw-greeter"
+[ -x "$BIN" ] || {
+  echo "Build it first: cargo build --release --locked --manifest-path \"$HERE/../rust/Cargo.toml\""; exit 1; }
 T=$(mktemp -d)
 trap 'kill "$LDM" 2>/dev/null; rm -rf "$T"' EXIT INT TERM
 mkdir -p "$T/xgreeters" "$T/sessions" "$T/bin" "$T/g"
-cp "$HERE/greeter.py" "$HERE/bobw-greeter-session" "$T/g/"
-[ -x "$HERE/../rust/target/release/bobw-greeter" ] && cp "$HERE/../rust/target/release/bobw-greeter" "$T/g/"
+cp "$HERE/bobw-greeter-session" "$BIN" "$T/g/"
 [ -n "$1" ] && [ -f "$1" ] && cp "$1" "$T/g/wallpaper.jpg"
 
 XEPHYR=$(command -v Xephyr)
