@@ -5,7 +5,9 @@
 //!   lands on the wrong one. This maps it to the built-in screen (eDP/LVDS/DSI).
 //! - Lid closed: the touchscreen is switched off (a closed lid presses on it and makes phantom
 //!   touches). With a monitor attached the built-in screen is switched off too, and the
-//!   monitor takes over. Opening the lid puts the screens back as they were.
+//!   monitor takes over. Opening the lid puts the screens back as they were. The login screen
+//!   switches the touchscreen off for a closed lid too, on this same X server, so it is also
+//!   switched on when this starts with the lid open.
 //! - Mirrored screens: each screen has its own top bar and dock, and mirrored they sit on top
 //!   of each other (doubled icons). The extra copies are hidden while mirrored by pointing
 //!   them at a screen name that doesn't exist ("HDMI-1~mirrored"), which makes xfce4-panel
@@ -282,8 +284,14 @@ fn touchscreens() -> Vec<String> {
     run(&["xinput", "list", "--name-only"])
         .lines()
         .filter(|n| n.to_lowercase().contains("touchscreen"))
-        .map(|n| n.trim().to_string())
+        .map(|n| device_name(n).to_string())
         .collect()
+}
+
+/// The name as xinput takes it: a switched-off device is listed with a leading "∼"
+/// (floating), and xinput finds no device by that name.
+fn device_name(listed: &str) -> &str {
+    listed.trim().trim_start_matches(['\u{223c}', '~']).trim()
 }
 
 /// Switch the built-in screen off and let the monitor(s) take over.
@@ -576,18 +584,18 @@ impl App {
         let others = scr.iter().any(|(n, _)| !builtin(n));
         let builtin_on = scr.iter().any(|(n, s)| builtin(n) && s.is_some());
 
-        // touchscreen: off while the lid is closed
+        // touchscreen: off while the lid is closed. At start the login screen may have left it
+        // off, with nothing about it in our state
+        let starting = self.shown.is_none();
         if closed && !st.contains_key("touch_off") {
             let t = touchscreens();
             for name in &t {
                 run(&["xinput", "disable", name]);
             }
             st.insert("touch_off".into(), json!(t));
-        } else if !closed && st.contains_key("touch_off") {
-            if let Some(Value::Array(t)) = st.remove("touch_off") {
-                for name in t {
-                    run(&["xinput", "enable", text(Some(&name))]);
-                }
+        } else if !closed && (st.remove("touch_off").is_some() || starting) {
+            for name in touchscreens() {
+                run(&["xinput", "enable", &name]);
             }
         }
 
@@ -717,5 +725,17 @@ fn main() {
                 check_at = Some(Instant::now() + Duration::from_secs(4));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::device_name;
+
+    #[test]
+    fn a_switched_off_device_keeps_its_plain_name() {
+        assert_eq!(device_name("\u{223c} ELAN Touchscreen"), "ELAN Touchscreen");
+        assert_eq!(device_name("~ ELAN Touchscreen"), "ELAN Touchscreen");
+        assert_eq!(device_name("ELAN Touchscreen"), "ELAN Touchscreen");
     }
 }
