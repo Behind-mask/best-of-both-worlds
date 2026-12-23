@@ -145,7 +145,25 @@ pub(crate) fn human(n: f64, per_s: bool) -> String {
     format!("{s} {}{}", UNITS[i], if per_s { "/s" } else { "" })
 }
 
+/// A Teams meeting's web link in the form the Teams app is registered for (msteams:). None for
+/// any other link.
+fn teams_app_link(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    let teams = ["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft"].contains(&host);
+    let meeting = path.starts_with("l/meetup-join/") || path.starts_with("meet/");
+    (teams && meeting).then(|| format!("msteams://{rest}"))
+}
+
+/// Opens a link in the program for it: a Teams meeting in the Teams app if there is one.
 pub(crate) fn open_uri(uri: &str) {
+    if let Some(link) = teams_app_link(uri) {
+        if gio::AppInfo::default_for_uri_scheme("msteams").is_some()
+            && gio::AppInfo::launch_default_for_uri(&link, gio::AppLaunchContext::NONE).is_ok()
+        {
+            return;
+        }
+    }
     if gio::AppInfo::launch_default_for_uri(uri, gio::AppLaunchContext::NONE).is_err() {
         let _ = std::process::Command::new("xdg-open").arg(uri).spawn();
     }
@@ -539,4 +557,22 @@ pub fn run_standalone() -> i32 {
     let gapp = gtk::Application::new(Some(APP_ID), gio::ApplicationFlags::HANDLES_COMMAND_LINE);
     let _me = App::new(gapp.clone().upcast(), false);
     gapp.run_with_args(&args).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::teams_app_link;
+
+    #[test]
+    fn only_teams_meetings_go_to_the_teams_app() {
+        assert_eq!(
+            teams_app_link("https://teams.microsoft.com/l/meetup-join/19%3ameeting_a/0?context=%7B%7D").as_deref(),
+            Some("msteams://teams.microsoft.com/l/meetup-join/19%3ameeting_a/0?context=%7B%7D")
+        );
+        assert_eq!(teams_app_link("https://teams.live.com/meet/123?p=x").as_deref(), Some("msteams://teams.live.com/meet/123?p=x"));
+        for other in ["https://teams.microsoft.com/", "https://zoom.us/j/1", "https://meet.google.com/abc",
+                      "https://teams.microsoft.com.evil.example/meet/1", "http://teams.live.com/meet/1"] {
+            assert_eq!(teams_app_link(other), None, "{other}");
+        }
+    }
 }
